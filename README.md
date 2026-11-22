@@ -1,4 +1,4 @@
-# AI Hot News
+# AI Hot Point On Line
 
 基于 Anthropic Messages API 的中文 AI 资讯单页应用。在浏览器中填入自己的 API Key，点击「刷新」后由模型联网搜索并生成 10 条资讯，前端按标签筛选并以时间轴展示。
 
