@@ -255,7 +255,7 @@
   }
   .modal-btn:hover { opacity: 0.85; }
   .modal-hint { font-size: 11px; color: var(--text3); margin-top: 12px; text-align: center; line-height: 1.5; }
-  .modal-actions { display: flex; gap: 10px; margin-top: 4px; }
+  .modal-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
   .modal-btn.secondary { background: var(--bg3); color: var(--text2); border: 1px solid var(--border2); }
 
   @media (max-width: 680px) {
@@ -270,10 +270,10 @@
 
 <div id="settings-modal">
   <div class="modal-box">
-    <div class="modal-title">⚙️ API 设置</div>
+    <div class="modal-title">⚙️ API 设置（可选）</div>
     <div class="modal-desc">
-      支持国内模型（DeepSeek、通义千问、智谱 GLM、Kimi、火山方舟）与国外主流模型（OpenAI、Anthropic、OpenRouter），也可填写任意 OpenAI 兼容接口。<br><br>
-      调用费用由对应服务商从你自己的 API Key 扣除。<strong>🔒 配置仅保存在本机浏览器。</strong>
+      页面默认展示公开 RSS 资讯，无需配置。<br><br>
+      如需模型生成/增强，可在此填写国内模型（DeepSeek、通义千问、智谱 GLM、Kimi、火山方舟）或国外主流模型（OpenAI、Anthropic、OpenRouter）接口。调用费用由对应服务商从你自己的 API Key 扣除。<strong>🔒 配置仅保存在本机浏览器。</strong>
     </div>
     <label class="modal-label" for="provider-select">服务商</label>
     <select class="modal-input" id="provider-select">
@@ -296,7 +296,8 @@
     <div class="modal-error" id="api-key-error"></div>
     <div class="modal-actions">
       <button class="modal-btn secondary" id="test-settings-btn" data-action="test-settings" type="button">测试连接</button>
-      <button class="modal-btn" id="save-settings-btn" data-action="save-settings" type="button">保存并使用</button>
+      <button class="modal-btn secondary" id="ai-generate-btn" data-action="ai-generate" type="button">AI 生成</button>
+      <button class="modal-btn" id="save-settings-btn" data-action="save-settings" type="button">保存设置</button>
     </div>
     <div class="modal-hint">选择服务商会自动填入默认地址与模型，可手动修改。按 Esc 关闭。</div>
   </div>
