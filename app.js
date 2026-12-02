@@ -205,7 +205,9 @@ function openItem(index) {
 }
 
 function getProvider(id) {
-  return MODEL_PROVIDERS.find((item) => item.id === id) || MODEL_PROVIDERS[MODEL_PROVIDERS.length - 1];
+  return MODEL_PROVIDERS.find((item) => item.id === id)
+    || MODEL_PROVIDERS.find((item) => item.id === 'deepseek')
+    || MODEL_PROVIDERS[MODEL_PROVIDERS.length - 1];
 }
 
 function normalizeBaseUrl(value) {
