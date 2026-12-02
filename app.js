@@ -280,10 +280,23 @@ tags 只能从以下值中选择：Agent、产品更新、大模型、具身智�
     console.error('[ai-hot-news]', error);
     const message = error && error.message ? String(error.message) : String(error);
     const aborted = error && error.name === 'AbortError';
+    const keyIssue = /401|invalid x-api-key|x-api-key/i.test(message);
+    if (keyIssue) {
+      try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (_) { /* no-op */ }
+      API_KEY = '';
+      $('api-key-input').value = '';
+      $('api-key-error').textContent = '此前保存的 API Key 无效或已失效，请重新输入有效的 Anthropic API Key。';
+      $('api-modal').style.display = 'flex';
+      setUpdateLabel('尚未获取数据');
+    }
     showError(
-      aborted ? '请求超时' : '获取资讯失败',
-      aborted ? `超过 ${CONFIG.TIMEOUT_MS / 1000} 秒未响应，请检查网络后重试。` : message,
-      /401|API Key/i.test(message)
+      aborted ? '请求超时' : keyIssue ? 'API Key 已失效' : '获取资讯失败',
+      aborted
+        ? `超过 ${CONFIG.TIMEOUT_MS / 1000} 秒未响应，请检查网络后重试。`
+        : keyIssue
+          ? '已清除本机保存的旧 Key，请在弹窗中重新输入。'
+          : message,
+      keyIssue
     );
   } finally {
     clearTimeout(timer);
