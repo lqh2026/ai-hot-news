@@ -2,14 +2,25 @@
 
 // 集中配置：模型 ID 或 API 版本失效时，只需修改这里并用 Models API 核对。
 const CONFIG = {
-  API_URL: 'https://api.anthropic.com/v1/messages',
-  API_VERSION: '2023-06-01',
-  MODEL: 'claude-sonnet-4-20250514',
-  MAX_TOKENS: 4000,
-  TIMEOUT_MS: 60000,
-  STORAGE_KEY: 'ai_hot_api_key',
   ALLOWED_TAGS: ['Agent', '产品更新', '大模型', '具身智能', '开源', '研究', '工具', '搜索'],
 };
+
+const MODEL_PROVIDERS = [
+  { id: 'anthropic', label: 'Anthropic Claude', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6', keyHint: 'sk-ant-...' },
+  { id: 'openai', label: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4-mini', keyHint: 'sk-...' },
+  { id: 'deepseek', label: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', keyHint: 'sk-...' },
+  { id: 'qwen', label: '通义千问', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-plus', keyHint: 'sk-...' },
+  { id: 'zhipu', label: '智谱 GLM', protocol: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.6', keyHint: 'API Key' },
+  { id: 'moonshot', label: 'Moonshot Kimi', protocol: 'openai', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.1-pro', keyHint: 'sk-...' },
+  { id: 'ark', label: '火山方舟', protocol: 'openai', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2-1-pro-260915', keyHint: 'API Key' },
+  { id: 'openrouter', label: 'OpenRouter', protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-5.4-mini', keyHint: 'sk-or-...' },
+  { id: 'custom', label: '自定义（OpenAI 兼容）', protocol: 'openai', baseUrl: '', model: '', keyHint: 'API Key' },
+];
+
+const STORAGE_KEY = 'ai_hot_api_config';
+const LEGACY_STORAGE_KEY = 'ai_hot_api_key';
+const MODEL_TIMEOUT_MS = 60000;
+const MODEL_MAX_TOKENS = 4000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -121,7 +132,7 @@ function renderState(title, detail, actions) {
 function showError(title, detail, canResetKey) {
   setUpdateLabel('获取失败');
   const actions = [{ action: 'refresh', label: '重试' }];
-  if (canResetKey) actions.push({ action: 'reset-key', label: '重新设置 API Key' });
+  if (canResetKey) actions.push({ action: 'open-settings', label: '打开 API 设置' });
   renderState(title, detail, actions);
 }
 
@@ -193,42 +204,30 @@ function openItem(index) {
   }
 }
 
-async function loadNews() {
-  if (loading) return;
-  if (!API_KEY) { showKeyModal(); return; }
+function getProvider(id) {
+  return MODEL_PROVIDERS.find((item) => item.id === id) || MODEL_PROVIDERS[MODEL_PROVIDERS.length - 1];
+}
 
-  loading = true;
-  const button = $('refresh-btn');
-  button.disabled = true;
-  button.classList.add('spinning');
-  renderState('正在抓取最新 AI 资讯...', '正在调用 Anthropic API 联网搜索，请稍候');
+function normalizeBaseUrl(value) {
+  return String(value || '').trim().replace(/\/+$/, '');
+}
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CONFIG.TIMEOUT_MS);
+function currentSettings() {
+  return {
+    provider: getProvider(settings.provider).id,
+    baseUrl: normalizeBaseUrl(settings.baseUrl),
+    model: String(settings.model || '').trim(),
+    apiKey: String(settings.apiKey || '').trim(),
+  };
+}
 
-  try {
-    const dateStr = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
-    const response = await fetch(CONFIG.API_URL, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': API_KEY,
-        'anthropic-version': CONFIG.API_VERSION,
-        'anthropic-dangerous-direct-browser-access': 'true',
-      },
-      body: JSON.stringify({
-        model: CONFIG.MODEL,
-        max_tokens: CONFIG.MAX_TOKENS,
-        tools: [{
-          type: 'web_search_20250305',
-          name: 'web_search',
-          allowed_callers: ['direct'],
-          max_uses: 5,
-        }],
-        messages: [{
-          role: 'user',
-          content: `今天是${dateStr}。请使用联网搜索，找出今天最新的 AI 热点资讯，涵盖大模型发布、AI 产品更新、研究突破、开源项目等。
+function settingsReady() {
+  const value = currentSettings();
+  return Boolean(value.apiKey && value.baseUrl && value.model);
+}
+
+function buildPrompt(dateStr) {
+  return `今天是${dateStr}。请使用联网搜索，找出今天最新的 AI 热点资讯，涵盖大模型发布、AI 产品更新、研究突破、开源项目等。
 
 返回一个 JSON 数组，包含 10 条资讯，每条格式如下：
 {
@@ -244,31 +243,107 @@ async function loadNews() {
 
 tags 只能从以下值中选择：Agent、产品更新、大模型、具身智能、开源、研究、工具、搜索。
 不要编造资讯或链接；无法确认发布时间时 publishedAt 留空。
-只返回纯 JSON 数组，不要 markdown 代码块或任何多余文字。`,
+只返回纯 JSON 数组，不要 markdown 代码块或任何多余文字。`;
+}
+
+function buildRequest(value, prompt, maxTokens = MODEL_MAX_TOKENS) {
+  const provider = getProvider(value.provider);
+  const base = value.baseUrl.replace(/\/+$/, '');
+  if (provider.protocol === 'anthropic') {
+    return {
+      url: `${base}/messages`,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': value.apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: {
+        model: value.model,
+        max_tokens: maxTokens,
+        tools: [{
+          type: 'web_search_20250305',
+          name: 'web_search',
+          allowed_callers: ['direct'],
+          max_uses: 5,
         }],
-      }),
-    });
+        messages: [{ role: 'user', content: prompt }],
+      },
+    };
+  }
+  return {
+    url: `${base}/chat/completions`,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${value.apiKey}`,
+    },
+    body: {
+      model: value.model,
+      max_tokens: maxTokens,
+      temperature: 0.3,
+      messages: [
+        { role: 'system', content: '你是 AI 热点资讯编辑。若模型支持联网搜索，请优先检索最新资讯；否则基于已知信息生成，并保证输出为纯 JSON 数组。' },
+        { role: 'user', content: prompt },
+      ],
+    },
+  };
+}
 
-    let data = null;
-    try { data = await response.json(); } catch (_) { /* 非 JSON 响应用状态码说明 */ }
-
-    if (!response.ok) {
-      const apiMessage = data && data.error && typeof data.error.message === 'string'
-        ? data.error.message
-        : '';
-      throw new Error(`API 返回 ${response.status}${apiMessage ? '：' + apiMessage : ''}`);
-    }
-    if (data && data.stop_reason === 'max_tokens') {
-      throw new Error('模型输出被截断（max_tokens 不足），请调大 CONFIG.MAX_TOKENS 后重试');
-    }
-
-    const blocks = (data && Array.isArray(data.content)) ? data.content : [];
-    const text = blocks
+function extractModelText(protocol, data) {
+  if (protocol === 'anthropic') {
+    return (Array.isArray(data && data.content) ? data.content : [])
       .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
       .map((block) => block.text)
       .join('');
-    if (!text.trim()) throw new Error('API 响应中没有可解析的文本内容');
+  }
+  const choices = data && Array.isArray(data.choices) ? data.choices : [];
+  return choices
+    .map((choice) => choice && choice.message && typeof choice.message.content === 'string' ? choice.message.content : '')
+    .join('');
+}
 
+async function callModel(value, prompt, maxTokens) {
+  const provider = getProvider(value.provider);
+  const request = buildRequest(value, prompt, maxTokens);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MODEL_TIMEOUT_MS);
+  try {
+    const response = await fetch(request.url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+    });
+    let data = null;
+    try { data = await response.json(); } catch (_) { /* use status only */ }
+    if (!response.ok) {
+      const apiMessage = data && data.error && typeof data.error.message === 'string'
+        ? data.error.message
+        : (data && typeof data.message === 'string' ? data.message : '');
+      throw new Error(`API 返回 ${response.status}${apiMessage ? '：' + apiMessage : ''}`);
+    }
+    const text = extractModelText(provider.protocol, data);
+    if (!text.trim()) throw new Error('API 响应中没有可解析的文本内容');
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadNews() {
+  if (loading) return;
+  if (!settingsReady()) { openSettings('请先配置模型 API'); return; }
+
+  loading = true;
+  const value = currentSettings();
+  const button = $('refresh-btn');
+  button.disabled = true;
+  button.classList.add('spinning');
+  renderState('正在抓取最新 AI 资讯...', `正在通过 ${getProvider(value.provider).label} 获取资讯，请稍候`);
+
+  try {
+    const dateStr = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
+    const text = await callModel(value, buildPrompt(dateStr));
     const items = normalizeNews(parseModelText(text));
     if (!items.length) throw new Error('未解析到有效资讯');
 
@@ -280,63 +355,148 @@ tags 只能从以下值中选择：Agent、产品更新、大模型、具身智�
     console.error('[ai-hot-news]', error);
     const message = error && error.message ? String(error.message) : String(error);
     const aborted = error && error.name === 'AbortError';
-    const keyIssue = /401|invalid x-api-key|x-api-key/i.test(message);
+    const keyIssue = /401|403|invalid x-api-key|authentication|unauthorized|api key/i.test(message);
     if (keyIssue) {
-      try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (_) { /* no-op */ }
-      API_KEY = '';
+      settings.apiKey = '';
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch (_) { /* no-op */ }
       $('api-key-input').value = '';
-      $('api-key-error').textContent = '此前保存的 API Key 无效或已失效，请重新输入有效的 Anthropic API Key。';
-      $('api-modal').style.display = 'flex';
-      setUpdateLabel('尚未获取数据');
+      $('api-key-error').textContent = 'API Key 无效或没有权限，请重新输入。';
+      openSettings('API Key 已失效');
     }
     showError(
-      aborted ? '请求超时' : keyIssue ? 'API Key 已失效' : '获取资讯失败',
+      aborted ? '请求超时' : keyIssue ? 'API Key 无效' : '获取资讯失败',
       aborted
-        ? `超过 ${CONFIG.TIMEOUT_MS / 1000} 秒未响应，请检查网络后重试。`
+        ? `超过 ${MODEL_TIMEOUT_MS / 1000} 秒未响应，请检查网络后重试。`
         : keyIssue
-          ? '已清除本机保存的旧 Key，请在弹窗中重新输入。'
+          ? '已清除本机保存的 Key，请在设置中重新填写。'
           : message,
       keyIssue
     );
   } finally {
-    clearTimeout(timer);
-    loading = false;
     button.disabled = false;
     button.classList.remove('spinning');
   }
 }
 
-function showKeyModal() {
-  $('api-modal').style.display = 'flex';
-  setUpdateLabel('尚未获取数据');
-  renderState('请先设置 API Key', '在弹窗中填入你自己的 Anthropic API Key 后即可联网抓取。');
+function loadSettings() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) { raw = null; }
+  if (!raw) {
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy) raw = { provider: 'anthropic', apiKey: legacy };
+  }
+  const provider = getProvider(raw && raw.provider);
+  settings = {
+    provider: provider.id,
+    baseUrl: raw && raw.baseUrl ? raw.baseUrl : provider.baseUrl,
+    model: raw && raw.model ? raw.model : provider.model,
+    apiKey: raw && raw.apiKey ? raw.apiKey : '',
+  };
+  try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (_) { /* no-op */ }
 }
 
-function saveApiKey() {
-  const value = $('api-key-input').value.trim();
-  if (!value.startsWith('sk-ant')) {
-    $('api-key-error').textContent = '请输入以 sk-ant 开头的 Anthropic API Key';
+function persistSettings() {
+  settings = currentSettings();
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch (_) { /* no-op */ }
+}
+
+function fillSettingsForm() {
+  loadSettings();
+  const providerSelect = $('provider-select');
+  if (!providerSelect) return;
+  providerSelect.value = settings.provider;
+  $('base-url-input').value = settings.baseUrl;
+  $('model-input').value = settings.model;
+  $('api-key-input').value = settings.apiKey;
+  $('api-key-error').textContent = '';
+}
+
+function applyProviderPreset(providerId) {
+  const provider = getProvider(providerId);
+  $('base-url-input').value = provider.baseUrl;
+  $('model-input').value = provider.model;
+  $('api-key-input').placeholder = provider.keyHint;
+  $('api-key-error').textContent = '';
+}
+
+function openSettings(message) {
+  fillSettingsForm();
+  if (message) $('api-key-error').textContent = message;
+  $('settings-modal').style.display = 'flex';
+}
+
+function closeSettings() {
+  $('settings-modal').style.display = 'none';
+}
+
+function readSettingsForm() {
+  return {
+    provider: $('provider-select').value,
+    baseUrl: $('base-url-input').value,
+    model: $('model-input').value,
+    apiKey: $('api-key-input').value.trim(),
+  };
+}
+
+function saveSettings() {
+  const draft = readSettingsForm();
+  if (!draft.apiKey) {
+    $('api-key-error').textContent = '请填写 API Key';
     return;
   }
-  $('api-key-error').textContent = '';
-  API_KEY = value;
-  try { localStorage.setItem(CONFIG.STORAGE_KEY, value); } catch (_) { /* 隐私模式下仅本次会话有效 */ }
-  $('api-modal').style.display = 'none';
+  if (!normalizeBaseUrl(draft.baseUrl)) {
+    $('api-key-error').textContent = '请填写 Base URL';
+    return;
+  }
+  if (!String(draft.model).trim()) {
+    $('api-key-error').textContent = '请填写模型名称';
+    return;
+  }
+  settings = draft;
+  persistSettings();
+  closeSettings();
   loadNews();
 }
 
-function resetApiKey() {
-  try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (_) { /* no-op */ }
-  API_KEY = '';
+function clearSettings() {
+  settings = { provider: 'deepseek', baseUrl: '', model: '', apiKey: '' };
+  try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* no-op */ }
+  try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (_) { /* no-op */ }
   allNews = [];
   visibleNews = [];
   lastFetchedAt = null;
   activeFilter = '全部';
   syncFilterButtons();
-  $('api-key-input').value = '';
-  $('api-key-error').textContent = '';
-  showKeyModal();
+  closeSettings();
+  renderState('请先配置模型 API', '点击右上角「API 设置」填写模型接口信息。', [{ action: 'open-settings', label: '打开 API 设置' }]);
 }
+
+async function testSettings() {
+  const draft = readSettingsForm();
+  if (!draft.apiKey || !normalizeBaseUrl(draft.baseUrl) || !String(draft.model).trim()) {
+    $('api-key-error').textContent = '请先填写 API Key、Base URL 和模型';
+    return;
+  }
+  const value = {
+    provider: draft.provider,
+    baseUrl: normalizeBaseUrl(draft.baseUrl),
+    model: String(draft.model).trim(),
+    apiKey: draft.apiKey.trim(),
+  };
+  $('api-key-error').style.color = 'var(--text3)';
+  $('api-key-error').textContent = '正在测试连接...';
+  try {
+    await callModel(value, '请只回复 OK。', 16);
+    $('api-key-error').textContent = '连接成功';
+  } catch (error) {
+    $('api-key-error').style.color = '#f09595';
+    $('api-key-error').textContent = `连接失败：${error && error.message ? error.message : String(error)}`;
+  } finally {
+    setTimeout(() => { $('api-key-error').style.color = ''; }, 3000);
+  }
+}
+
+let settings = { provider: 'deepseek', baseUrl: '', model: '', apiKey: '' };
 
 function toggleSidebar() {
   $('sidebar').classList.toggle('open');
@@ -375,13 +535,18 @@ document.addEventListener('click', (event) => {
   const actionElement = target.closest('[data-action]');
   if (actionElement) {
     switch (actionElement.dataset.action) {
-      case 'save-key': saveApiKey(); return;
-      case 'reset-key': resetApiKey(); return;
+      case 'open-settings': openSettings(); return;
+      case 'close-settings': closeSettings(); return;
+      case 'save-settings': saveSettings(); return;
+      case 'test-settings': testSettings(); return;
+      case 'clear-settings': clearSettings(); return;
       case 'refresh': loadNews(); return;
       case 'toggle-sidebar': toggleSidebar(); return;
       default: break;
     }
   }
+
+  if (target.id === 'settings-modal') { closeSettings(); return; }
 
   const navElement = target.closest('[data-nav]');
   if (navElement) { handleNav(navElement); return; }
@@ -393,11 +558,21 @@ document.addEventListener('click', (event) => {
   if (cardElement) openItem(cardElement.dataset.index);
 });
 
+document.addEventListener('change', (event) => {
+  if (event.target && event.target.id === 'provider-select') {
+    applyProviderPreset(event.target.value);
+  }
+});
+
 document.addEventListener('keydown', (event) => {
   const active = document.activeElement;
   if (!active) return;
-  if (active.id === 'api-key-input' && event.key === 'Enter') {
-    saveApiKey();
+  if ((active.id === 'api-key-input' || active.id === 'model-input' || active.id === 'base-url-input') && event.key === 'Enter') {
+    saveSettings();
+    return;
+  }
+  if (event.key === 'Escape' && $('settings-modal').style.display === 'flex') {
+    closeSettings();
     return;
   }
   if ((event.key === 'Enter' || event.key === ' ') && active.matches('[data-index], [data-nav], [data-action]')) {
@@ -407,11 +582,11 @@ document.addEventListener('keydown', (event) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
-  try { API_KEY = localStorage.getItem(CONFIG.STORAGE_KEY) || ''; } catch (_) { API_KEY = ''; }
-  if (API_KEY) {
-    $('api-modal').style.display = 'none';
+  loadSettings();
+  closeSettings();
+  if (settingsReady()) {
     loadNews();
   } else {
-    renderState('请先设置 API Key', '在弹窗中填入你自己的 Anthropic API Key 后即可联网抓取。');
+    renderState('请先配置模型 API', '支持 DeepSeek、通义千问、智谱、Kimi、火山方舟、OpenAI、Anthropic 等接口。', [{ action: 'open-settings', label: '打开 API 设置' }]);
   }
 });
