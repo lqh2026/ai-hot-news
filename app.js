@@ -17,6 +17,17 @@ const MODEL_PROVIDERS = [
   { id: 'custom', label: '自定义（OpenAI 兼容）', protocol: 'openai', baseUrl: '', model: '', keyHint: 'API Key' },
 ];
 
+const PUBLIC_FEEDS = [
+  { id: 'qbitai', name: '量子位' },
+  { id: '36kr', name: '36氪快讯' },
+  { id: 'geekpark', name: '极客公园' },
+  { id: 'ifanr', name: '爱范儿' },
+  { id: 'ithome', name: 'IT之家' },
+  { id: 'sspai', name: '少数派' },
+  { id: 'solidot', name: 'Solidot' },
+  { id: 'openai', name: 'OpenAI News' },
+];
+
 const STORAGE_KEY = 'ai_hot_api_config';
 const LEGACY_STORAGE_KEY = 'ai_hot_api_key';
 const MODEL_TIMEOUT_MS = 60000;
@@ -332,6 +343,70 @@ async function callModel(value, prompt, maxTokens) {
   }
 }
 
+function dedupePublicItems(items) {
+  const seen = new Set();
+  return items.filter((item) => {
+    const key = String(item.url || '').trim().toLowerCase()
+      || String(item.title || '').trim().toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function loadPublicNews() {
+  if (loading) return;
+  loading = true;
+  const button = $('refresh-btn');
+  button.disabled = true;
+  button.classList.add('spinning');
+  renderState('正在加载公开资讯...', '正在从多个公开 RSS 源获取最新 AI 资讯');
+
+  try {
+    const results = await Promise.allSettled(PUBLIC_FEEDS.map(async (feed) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        const response = await fetch(`/api/rss?name=${encodeURIComponent(feed.id)}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`${feed.name}: HTTP ${response.status}`);
+        const data = await response.json();
+        return Array.isArray(data.items) ? data.items : [];
+      } finally {
+        clearTimeout(timer);
+      }
+    }));
+    const items = [];
+    const errors = [];
+    results.forEach((result) => {
+      if (result.status === 'fulfilled') items.push(...result.value);
+      else errors.push(result.reason && result.reason.message ? result.reason.message : String(result.reason));
+    });
+    const ranked = dedupePublicItems(items).sort((a, b) => {
+      const da = new Date(a.publishedAt || 0).getTime() || 0;
+      const db = new Date(b.publishedAt || 0).getTime() || 0;
+      return db - da;
+    });
+    if (!ranked.length) throw new Error(`公开资讯源暂无可用内容${errors.length ? '：' + errors.slice(0, 2).join('；') : ''}`);
+
+    const normalized = normalizeNews(ranked);
+    if (!normalized.length) throw new Error('公开资讯字段校验失败');
+    allNews = normalized.slice(0, 80);
+    visibleNews = allNews.slice();
+    lastFetchedAt = new Date();
+    setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+    renderNews();
+  } catch (error) {
+    showError('公开资讯加载失败', error && error.message ? error.message : String(error), false);
+  } finally {
+    loading = false;
+    button.disabled = false;
+    button.classList.remove('spinning');
+  }
+}
+
 async function loadNews() {
   if (loading) return;
   if (!settingsReady()) { openSettings('请先配置模型 API'); return; }
@@ -442,18 +517,23 @@ function readSettingsForm() {
 
 function saveSettings() {
   const draft = readSettingsForm();
-  if (!draft.apiKey) {
-    $('api-key-error').textContent = '请填写 API Key';
-    return;
+  settings = draft;
+  persistSettings();
+  closeSettings();
+  loadPublicNews();
+}
+
+function requireApiKey() {
+  if (!$('api-key-input').value.trim()) {
+    $('api-key-error').textContent = '使用 AI 生成前请先填写 API Key';
+    return false;
   }
-  if (!normalizeBaseUrl(draft.baseUrl)) {
-    $('api-key-error').textContent = '请填写 Base URL';
-    return;
-  }
-  if (!String(draft.model).trim()) {
-    $('api-key-error').textContent = '请填写模型名称';
-    return;
-  }
+  return true;
+}
+
+function aiGenerate() {
+  if (!requireApiKey()) return;
+  const draft = readSettingsForm();
   settings = draft;
   persistSettings();
   closeSettings();
@@ -470,12 +550,13 @@ function clearSettings() {
   activeFilter = '全部';
   syncFilterButtons();
   closeSettings();
-  renderState('请先配置模型 API', '点击右上角「API 设置」填写模型接口信息。', [{ action: 'open-settings', label: '打开 API 设置' }]);
+  renderState('模型 API 已清除', '公开资讯仍会自动加载；如需 AI 生成，请点击右上角「API 设置」。', [{ action: 'open-settings', label: '打开 API 设置' }]);
 }
 
 async function testSettings() {
   const draft = readSettingsForm();
-  if (!draft.apiKey || !normalizeBaseUrl(draft.baseUrl) || !String(draft.model).trim()) {
+  if (!requireApiKey()) return;
+  if (!normalizeBaseUrl(draft.baseUrl) || !String(draft.model).trim()) {
     $('api-key-error').textContent = '请先填写 API Key、Base URL 和模型';
     return;
   }
@@ -540,9 +621,10 @@ document.addEventListener('click', (event) => {
       case 'open-settings': openSettings(); return;
       case 'close-settings': closeSettings(); return;
       case 'save-settings': saveSettings(); return;
+      case 'ai-generate': aiGenerate(); return;
       case 'test-settings': testSettings(); return;
       case 'clear-settings': clearSettings(); return;
-      case 'refresh': loadNews(); return;
+      case 'refresh': loadPublicNews(); return;
       case 'toggle-sidebar': toggleSidebar(); return;
       default: break;
     }
@@ -586,9 +668,5 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('DOMContentLoaded', () => {
   loadSettings();
   closeSettings();
-  if (settingsReady()) {
-    loadNews();
-  } else {
-    renderState('请先配置模型 API', '支持 DeepSeek、通义千问、智谱、Kimi、火山方舟、OpenAI、Anthropic 等接口。', [{ action: 'open-settings', label: '打开 API 设置' }]);
-  }
+  loadPublicNews();
 });
