@@ -42,6 +42,13 @@ let API_KEY = '';
 let loading = false;
 let lastFetchedAt = null;
 
+const FAV_STORAGE_KEY = 'ai_hot_favorites';
+const HOTSPOT_MIN_SCORE = 85;
+const HOTSPOT_LIMIT = 6;
+let favorites = [];
+let hotspots = [];
+let currentView = 'feed';
+
 function escHtml(value) {
   return String(value == null ? '' : value)
     .replace(/&/g, '&amp;')
@@ -153,36 +160,133 @@ function syncFilterButtons() {
   });
 }
 
-function renderNews() {
-  const filtered = activeFilter === '全部'
-    ? allNews.slice()
-    : allNews.filter((item) => item.tags.includes(activeFilter));
-  visibleNews = filtered;
+function favKey(item) {
+  if (!item) return '';
+  return safeUrl(item.url) || String(item.title || '').trim();
+}
 
-  if (!visibleNews.length) {
-    renderState('该分类暂无资讯', '切换到「全部」，或点击右上角「刷新」重新获取。');
-    return;
-  }
+function isFavorite(item) {
+  const key = favKey(item);
+  return Boolean(key) && favorites.some((entry) => favKey(entry) === key);
+}
 
-  const datePart = lastFetchedAt
-    ? lastFetchedAt.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) + ' · '
-    : '';
-  const timePart = lastFetchedAt
-    ? '数据获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · '
-    : '';
-  const header = `<div class="date-label">${escHtml(datePart + timePart + '共 ' + visibleNews.length + ' 条')}</div>`;
+function reviveFavorite(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.title !== 'string' || !raw.title.trim()) return null;
+  const parsedDate = raw.publishedAt ? new Date(raw.publishedAt) : null;
+  const numericScore = Number(raw.score);
+  return {
+    title: raw.title.trim().slice(0, 200),
+    desc: typeof raw.desc === 'string' ? raw.desc : '',
+    source: typeof raw.source === 'string' && raw.source.trim() ? raw.source : '未标注来源',
+    url: safeUrl(raw.url),
+    tags: Array.isArray(raw.tags) ? raw.tags.filter((t) => typeof t === 'string').slice(0, 4) : [],
+    reason: typeof raw.reason === 'string' ? raw.reason : '',
+    score: Number.isFinite(numericScore) ? Math.min(99, Math.max(0, Math.round(numericScore))) : null,
+    publishedAt: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null,
+  };
+}
 
-  const parts = [header];
-  visibleNews.forEach((item, index) => {
-    const isLast = index === visibleNews.length - 1;
+function serializeFavorite(item) {
+  return {
+    title: item.title,
+    desc: item.desc,
+    source: item.source,
+    url: item.url,
+    tags: item.tags,
+    reason: item.reason,
+    score: item.score,
+    publishedAt: item.publishedAt instanceof Date ? item.publishedAt.toISOString() : '',
+  };
+}
+
+function loadFavorites() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) || '[]'); } catch (_) { raw = null; }
+  favorites = Array.isArray(raw) ? raw.map(reviveFavorite).filter(Boolean) : [];
+}
+
+function persistFavorites() {
+  try { localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favorites.map(serializeFavorite))); } catch (_) { /* no-op */ }
+}
+
+function updateFavCount() {
+  const badge = $('fav-count');
+  if (badge) badge.textContent = favorites.length ? String(favorites.length) : '';
+}
+
+function toggleFavorite(ref) {
+  const parts = String(ref || '').split(':');
+  const source = parts[0] === 'h' ? hotspots : visibleNews;
+  const item = source[Number(parts[1])];
+  if (!item) return;
+  const key = favKey(item);
+  if (!key) return;
+  const at = favorites.findIndex((entry) => favKey(entry) === key);
+  if (at >= 0) favorites.splice(at, 1);
+  else favorites.unshift(item);
+  persistFavorites();
+  updateFavCount();
+  renderCurrent();
+}
+
+function computeHotspots() {
+  const high = allNews.filter((item) => item.score !== null && item.score >= HOTSPOT_MIN_SCORE);
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const todayHigh = high.filter((item) => item.publishedAt && item.publishedAt.getTime() >= todayStart.getTime());
+  const isToday = todayHigh.length > 0;
+  const pool = (isToday ? todayHigh : high).slice();
+  pool.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const bt = b.publishedAt ? b.publishedAt.getTime() : 0;
+    const at = a.publishedAt ? a.publishedAt.getTime() : 0;
+    return bt - at;
+  });
+  hotspots = pool.slice(0, HOTSPOT_LIMIT);
+  return { list: hotspots, isToday };
+}
+
+function favButtonHtml(item, index, prefix) {
+  const active = isFavorite(item);
+  return `<button class="fav-btn${active ? ' active' : ''}" data-fav="${prefix}:${index}" type="button" aria-label="${active ? '取消收藏' : '加入收藏'}" title="${active ? '取消收藏' : '加入收藏'}">${active ? '★' : '☆'}</button>`;
+}
+
+function hotspotsHtml() {
+  const result = computeHotspots();
+  const rows = result.list.map((item, index) => {
     const time = item.publishedAt
-      ? item.publishedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-      : '--:--';
-    const tags = item.tags.map((tag) => `<span class="card-tag">${escHtml(tag)}</span>`).join('');
-    const score = item.score === null ? '-' : String(item.score);
-    const high = item.score !== null && item.score >= 80;
+      ? item.publishedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '时间未标注';
+    return `
+        <div class="hot-item" data-hot="${index}" role="link" tabindex="0">
+          <span class="hot-rank">${index + 1}</span>
+          <div class="hot-body">
+            <div class="hot-item-title">${escHtml(item.title)}</div>
+            <div class="hot-meta">${escHtml(item.source)} · ${escHtml(time)}</div>
+          </div>
+          <div class="hot-score">${item.score}</div>
+          ${favButtonHtml(item, index, 'h')}
+        </div>`;
+  }).join('');
+  return `
+      <section class="hot-panel">
+        <div class="hot-head">
+          <div class="hot-title">🔥 当日热点资讯</div>
+          <div class="hot-sub">评分 ≥ ${HOTSPOT_MIN_SCORE} 分入选 · ${result.isToday ? '今日' : '近期高分'} ${result.list.length} 条</div>
+        </div>
+        ${rows ? `<div class="hot-grid">${rows}</div>` : `<div class="hot-empty">暂无评分 ${HOTSPOT_MIN_SCORE} 分以上的资讯</div>`}
+      </section>`;
+}
 
-    parts.push(`
+function cardRowHtml(item, index, prefix) {
+  const isLast = index === visibleNews.length - 1;
+  const time = item.publishedAt
+    ? item.publishedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : '--:--';
+  const tags = item.tags.map((tag) => `<span class="card-tag">${escHtml(tag)}</span>`).join('');
+  const score = item.score === null ? '-' : String(item.score);
+  const high = item.score !== null && item.score >= 80;
+  return `
       <div class="tl-item">
         <div class="tl-left">
           <span class="tl-time">${escHtml(time)}</span>
@@ -190,6 +294,7 @@ function renderNews() {
           ${isLast ? '' : '<div class="tl-line"></div>'}
         </div>
         <div class="tl-card" data-index="${index}" role="link" tabindex="0">
+          ${favButtonHtml(item, index, prefix)}
           <div class="card-source">${escHtml(item.source)}</div>
           <div class="card-title">${escHtml(item.title)}</div>
           <div class="card-desc">${escHtml(item.desc)}</div>
@@ -199,10 +304,75 @@ function renderNews() {
             <div class="card-reason">${escHtml(item.reason)}</div>
           </div>
         </div>
-      </div>`);
-  });
+      </div>`;
+}
 
+function renderList(items, options) {
+  const opts = options || {};
+  if (!items.length) {
+    renderState(opts.emptyTitle || '暂无资讯', opts.emptyDetail || '');
+    return;
+  }
+  const datePart = lastFetchedAt
+    ? lastFetchedAt.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) + ' · '
+    : '';
+  const timePart = lastFetchedAt
+    ? '数据获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · '
+    : '';
+  const parts = [];
+  if (opts.showHotspots) parts.push(hotspotsHtml());
+  parts.push(`<div class="date-label">${escHtml(datePart + timePart + (opts.label || '共 ' + items.length + ' 条'))}</div>`);
+  items.forEach((item, index) => parts.push(cardRowHtml(item, index, opts.favPrefix || 'n')));
   $('feed').innerHTML = parts.join('');
+}
+
+function renderNews() {
+  const filtered = activeFilter === '全部'
+    ? allNews.slice()
+    : allNews.filter((item) => item.tags.includes(activeFilter));
+  visibleNews = filtered;
+  renderList(visibleNews, {
+    showHotspots: true,
+    emptyTitle: '该分类暂无资讯',
+    emptyDetail: '切换到「全部」，或点击右上角「刷新」重新获取。',
+    label: '共 ' + visibleNews.length + ' 条',
+    favPrefix: 'n',
+  });
+}
+
+function renderFavorites() {
+  visibleNews = favorites.slice();
+  renderList(visibleNews, {
+    showHotspots: false,
+    emptyTitle: '暂无收藏',
+    emptyDetail: '点击资讯卡片右上角的 ☆ 即可加入收藏；收藏仅保存在本机浏览器。',
+    label: '我的收藏 · 共 ' + visibleNews.length + ' 条',
+    favPrefix: 'n',
+  });
+}
+
+function renderCurrent() {
+  if (currentView === 'favorites') renderFavorites();
+  else renderNews();
+}
+
+function syncNavHighlight(navLabel) {
+  document.querySelectorAll('.nav-item[data-nav]').forEach((item) => {
+    item.classList.toggle('active', item.dataset.nav === navLabel);
+  });
+  $('page-title').textContent = navLabel;
+}
+
+function resetToFeedView() {
+  currentView = 'feed';
+  syncNavHighlight('精选');
+}
+
+function openHotItem(index) {
+  const item = hotspots[Number(index)];
+  if (!item) return;
+  if (item.url) window.open(item.url, '_blank', 'noopener,noreferrer');
+  else window.alert('该资讯暂无原文链接。\n\n标题：' + item.title);
 }
 
 function openItem(index) {
@@ -394,6 +564,7 @@ async function loadPublicNews() {
     const normalized = normalizeNews(ranked);
     if (!normalized.length) throw new Error('公开资讯字段校验失败');
     allNews = normalized.slice(0, 80);
+    resetToFeedView();
     visibleNews = allNews.slice();
     lastFetchedAt = new Date();
     setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
@@ -425,6 +596,7 @@ async function loadNews() {
     if (!items.length) throw new Error('未解析到有效资讯');
 
     allNews = items;
+    resetToFeedView();
     lastFetchedAt = new Date();
     setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
     renderNews();
@@ -591,11 +763,20 @@ function handleNav(element) {
   $('page-title').textContent = element.dataset.nav;
   $('sidebar').classList.remove('open');
 
-  if (element.dataset.available === 'false') {
-    renderState(`「${element.dataset.nav}」尚未实现`, '当前版本仅提供资讯流与标签筛选，其余入口为规划占位，详见 README 的「已知限制」。');
+  if (element.dataset.nav === '收藏') {
+    currentView = 'favorites';
+    activeFilter = '全部';
+    syncFilterButtons();
+    renderFavorites();
     return;
   }
 
+  if (element.dataset.available === 'false') {
+    renderState(`「${element.dataset.nav}」尚未实现`, '当前版本提供资讯流、当日热点、收藏与标签筛选，其余入口为规划占位。');
+    return;
+  }
+
+  currentView = 'feed';
   activeFilter = '全部';
   syncFilterButtons();
   if (allNews.length) {
@@ -606,6 +787,7 @@ function handleNav(element) {
 }
 
 function setFilter(element) {
+  if (currentView === 'favorites') resetToFeedView();
   activeFilter = element.dataset.filter;
   syncFilterButtons();
   if (allNews.length) renderNews();
@@ -614,6 +796,17 @@ function setFilter(element) {
 document.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+
+  const favElement = target.closest('[data-fav]');
+  if (favElement) {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleFavorite(favElement.dataset.fav);
+    return;
+  }
+
+  const hotElement = target.closest('[data-hot]');
+  if (hotElement) { openHotItem(Number(hotElement.dataset.hot)); return; }
 
   const actionElement = target.closest('[data-action]');
   if (actionElement) {
@@ -659,7 +852,7 @@ document.addEventListener('keydown', (event) => {
     closeSettings();
     return;
   }
-  if ((event.key === 'Enter' || event.key === ' ') && active.matches('[data-index], [data-nav], [data-action]')) {
+  if ((event.key === 'Enter' || event.key === ' ') && active.matches('[data-index], [data-nav], [data-action], [data-hot]')) {
     event.preventDefault();
     active.click();
   }
@@ -667,6 +860,8 @@ document.addEventListener('keydown', (event) => {
 
 document.addEventListener('DOMContentLoaded', () => {
   loadSettings();
+  loadFavorites();
+  updateFavCount();
   closeSettings();
   loadPublicNews();
 });
