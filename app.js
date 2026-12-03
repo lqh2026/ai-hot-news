@@ -18,6 +18,7 @@ const MODEL_PROVIDERS = [
 ];
 
 const PUBLIC_FEEDS = [
+  { id: 'anthropic', name: 'Anthropic News', official: true },
   { id: 'qbitai', name: '量子位' },
   { id: '36kr', name: '36氪快讯' },
   { id: 'geekpark', name: '极客公园' },
@@ -43,10 +44,15 @@ let loading = false;
 let lastFetchedAt = null;
 
 const FAV_STORAGE_KEY = 'ai_hot_favorites';
+const SOURCE_STORAGE_KEY = 'ai_hot_custom_sources';
+const MAX_CUSTOM_SOURCES = 12;
 const HOTSPOT_MIN_SCORE = 85;
 const HOTSPOT_LIMIT = 6;
 const DATE_WINDOW_DAYS = 7;
 let favorites = [];
+let customSources = [];
+let sourceBusy = false;
+let sourceNotice = '';
 let hotspots = [];
 let currentView = 'feed';
 const expandedDates = new Set();
@@ -216,6 +222,197 @@ function updateFavCount() {
   if (badge) badge.textContent = favorites.length ? String(favorites.length) : '';
 }
 
+function validateSourceUrl(raw) {
+  let target = null;
+  try { target = new URL(String(raw || '').trim()); } catch (_) { target = null; }
+  if (!target || (target.protocol !== 'http:' && target.protocol !== 'https:')) {
+    throw new Error('请输入 http:// 或 https:// 开头的 RSS/Atom 地址');
+  }
+  if (target.username || target.password || (target.port && target.port !== '80' && target.port !== '443')) {
+    throw new Error('信源地址不能包含账号、密码或自定义端口');
+  }
+  const host = target.hostname.toLowerCase();
+  const blocked = !host || !host.includes('.')
+    || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')
+    || host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host)
+    || /^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168|0|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.(1[89]|2\d)|2(2[4-9]|[3-5]\d))(\.|$)/.test(host);
+  if (blocked) throw new Error('仅支持公网域名，不能添加本机或内网地址');
+  return target.href;
+}
+
+function normalizeSource(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = String(raw.name || '').trim().slice(0, 40);
+  const url = safeUrl(raw.url);
+  if (!name || !url) return null;
+  let canonical = '';
+  try { canonical = validateSourceUrl(url); } catch (_) { return null; }
+  return {
+    id: String(raw.id || '').trim().slice(0, 60) || `src-${Date.now().toString(36)}`,
+    name,
+    url: canonical,
+    enabled: raw.enabled !== false,
+  };
+}
+
+function loadCustomSources() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(SOURCE_STORAGE_KEY) || '[]'); } catch (_) { raw = null; }
+  const seen = new Set();
+  customSources = (Array.isArray(raw) ? raw : [])
+    .map(normalizeSource)
+    .filter((source) => {
+      if (!source || seen.has(source.url)) return false;
+      seen.add(source.url);
+      return true;
+    })
+    .slice(0, MAX_CUSTOM_SOURCES);
+}
+
+function persistCustomSources() {
+  try { localStorage.setItem(SOURCE_STORAGE_KEY, JSON.stringify(customSources)); } catch (_) { /* no-op */ }
+}
+
+function updateSourceCount() {
+  const badge = $('source-count');
+  if (badge) badge.textContent = customSources.length ? String(customSources.length) : '';
+}
+
+function setSourceNotice(text) {
+  sourceNotice = text || '';
+  const element = $('source-notice');
+  if (element) element.textContent = sourceNotice;
+}
+
+function sourceId() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') return `src-${window.crypto.randomUUID()}`;
+  return `src-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function builtinSourceRows() {
+  return PUBLIC_FEEDS.map((feed) => `
+    <div class="source-row">
+      <div class="source-main">
+        <div class="source-name">${escHtml(feed.name)}${feed.official ? '<span class="source-badge official">官方</span>' : ''}</div>
+        <div class="source-url">${feed.official ? 'https://www.anthropic.com/news · 每次刷新实时解析官方 Newsroom' : `内置 RSS · /api/rss?name=${escHtml(feed.id)}`}</div>
+      </div>
+      <span class="source-state">内置</span>
+    </div>`).join('');
+}
+
+function customSourceRows() {
+  if (!customSources.length) return '<div class="source-empty">尚未添加自定义信源。支持标准 RSS 2.0 或 Atom 地址。</div>';
+  return customSources.map((source) => `
+    <div class="source-row">
+      <div class="source-main">
+        <div class="source-name">${escHtml(source.name)}<span class="source-badge${source.enabled ? '' : ' muted'}">${source.enabled ? '已启用' : '已停用'}</span></div>
+        <div class="source-url" title="${escHtml(source.url)}">${escHtml(source.url)}</div>
+      </div>
+      <div class="source-actions">
+        <button class="source-action" type="button" data-action="toggle-source" data-source-id="${escHtml(source.id)}">${source.enabled ? '停用' : '启用'}</button>
+        <button class="source-action danger" type="button" data-action="remove-source" data-source-id="${escHtml(source.id)}">删除</button>
+      </div>
+    </div>`).join('');
+}
+
+function renderSources() {
+  const officialUrl = 'https://www.anthropic.com/news';
+  $('feed').innerHTML = `
+    <section class="source-panel">
+      <div class="source-head">
+        <div>
+          <div class="source-title">信源管理</div>
+          <div class="source-desc">内置 ${PUBLIC_FEEDS.length} 个官方与公开信源 · 自定义 ${customSources.length}/${MAX_CUSTOM_SOURCES} 个</div>
+        </div>
+        <button class="btn" type="button" data-action="refresh">刷新全部</button>
+      </div>
+      <div class="source-note">Anthropic 官网当前未提供 RSS，内置信源会在每次打开页面或点击刷新时实时解析 <a href="${officialUrl}" target="_blank" rel="noopener noreferrer">官方 Newsroom</a>；自定义信源仅保存在本机浏览器。</div>
+      <div id="source-notice" class="source-notice" aria-live="polite">${escHtml(sourceNotice)}</div>
+      <div class="source-list">${builtinSourceRows()}</div>
+    </section>
+    <section class="source-panel">
+      <div class="source-head"><div class="source-title">添加自定义信源</div></div>
+      <form id="source-form" class="source-form">
+        <label class="source-label" for="source-name">信源名称</label>
+        <input class="source-input" id="source-name" name="source-name" type="text" maxlength="40" placeholder="例如：某 AI 实验室博客" autocomplete="off">
+        <label class="source-label" for="source-url">RSS / Atom 地址</label>
+        <input class="source-input" id="source-url" name="source-url" type="url" placeholder="https://example.com/feed.xml" autocomplete="off">
+        <div id="source-error" class="source-error" aria-live="polite"></div>
+        <button class="btn primary" id="source-submit" type="submit">验证并添加</button>
+      </form>
+      <div class="source-list">${customSourceRows()}</div>
+    </section>`;
+  sourceNotice = '';
+}
+
+async function addSource() {
+  if (sourceBusy) return;
+  const nameInput = $('source-name');
+  const urlInput = $('source-url');
+  const error = $('source-error');
+  const submit = $('source-submit');
+  if (!nameInput || !urlInput || !error || !submit) return;
+  error.textContent = '';
+  const name = nameInput.value.trim().slice(0, 40);
+  let url = '';
+  if (!name) { error.textContent = '请填写信源名称'; return; }
+  try { url = validateSourceUrl(urlInput.value); } catch (errorObject) {
+    error.textContent = errorObject && errorObject.message ? errorObject.message : String(errorObject);
+    return;
+  }
+  if (customSources.some((source) => source.url === url)) { error.textContent = '该信源地址已存在'; return; }
+  if (customSources.length >= MAX_CUSTOM_SOURCES) { error.textContent = `最多添加 ${MAX_CUSTOM_SOURCES} 个自定义信源`; return; }
+
+  sourceBusy = true;
+  submit.disabled = true;
+  error.textContent = '正在验证信源并解析条目...';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(`/api/rss?url=${encodeURIComponent(url)}&label=${encodeURIComponent(name)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await response.json(); } catch (_) { /* use status only */ }
+    if (!response.ok) throw new Error(data && data.error ? data.error : `HTTP ${response.status}`);
+    const count = data && Array.isArray(data.items) ? data.items.length : 0;
+    if (!count) throw new Error('未从该地址解析到 RSS/Atom 条目');
+    customSources.unshift({ id: sourceId(), name, url, enabled: true });
+    persistCustomSources();
+    updateSourceCount();
+    nameInput.value = '';
+    urlInput.value = '';
+    setSourceNotice(`已添加「${name}」，验证到 ${count} 条资讯；正在刷新资讯流。`);
+    loadPublicNews({ keepView: true });
+  } catch (errorObject) {
+    error.textContent = `添加失败：${errorObject && errorObject.message ? errorObject.message : String(errorObject)}`;
+  } finally {
+    clearTimeout(timer);
+    sourceBusy = false;
+    submit.disabled = false;
+  }
+}
+
+function toggleSource(id) {
+  const source = customSources.find((entry) => entry.id === id);
+  if (!source) return;
+  source.enabled = !source.enabled;
+  persistCustomSources();
+  setSourceNotice(`已${source.enabled ? '启用' : '停用'}「${source.name}」，正在刷新资讯流。`);
+  loadPublicNews({ keepView: true });
+}
+
+function removeSource(id) {
+  const index = customSources.findIndex((entry) => entry.id === id);
+  if (index < 0) return;
+  const [removed] = customSources.splice(index, 1);
+  persistCustomSources();
+  updateSourceCount();
+  setSourceNotice(`已删除「${removed.name}」，正在刷新资讯流。`);
+  loadPublicNews({ keepView: true });
+}
+
 function toggleFavorite(ref) {
   const parts = String(ref || '').split(':');
   const source = parts[0] === 'h' ? hotspots : visibleNews;
@@ -261,15 +458,23 @@ function hotspotsHtml() {
     const time = item.publishedAt
       ? item.publishedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       : '时间未标注';
+    const desc = item.desc || '暂无摘要';
+    const reason = item.reason
+      ? `<div class="hot-reason">推荐理由：${escHtml(item.reason)}</div>`
+      : '';
     return `
         <div class="hot-item" data-hot="${index}" role="link" tabindex="0">
           <span class="hot-rank">${index + 1}</span>
           <div class="hot-body">
-            <div class="hot-item-title">${escHtml(item.title)}</div>
-            <div class="hot-meta">${escHtml(item.source)} · ${escHtml(time)}</div>
+            <div class="hot-top">
+              <div class="hot-item-title">${escHtml(item.title)}</div>
+              <div class="hot-score">评分 ${item.score}</div>
+              ${favButtonHtml(item, index, 'h')}
+            </div>
+            <div class="hot-meta">来源：${escHtml(item.source)} · ${escHtml(time)}</div>
+            <div class="hot-desc">${escHtml(desc)}</div>
+            ${reason}
           </div>
-          <div class="hot-score">${item.score}</div>
-          ${favButtonHtml(item, index, 'h')}
         </div>`;
   }).join('');
   return `
@@ -446,7 +651,8 @@ function renderFavorites() {
 }
 
 function renderCurrent() {
-  if (currentView === 'favorites') renderFavorites();
+  if (currentView === 'sources') renderSources();
+  else if (currentView === 'favorites') renderFavorites();
   else renderNews();
 }
 
@@ -618,26 +824,39 @@ function dedupePublicItems(items) {
   });
 }
 
-async function loadPublicNews() {
+async function loadPublicNews(options) {
   if (loading) return;
+  const opts = options || {};
+  const keepSourcesView = Boolean(opts.keepView && currentView === 'sources');
   loading = true;
   const button = $('refresh-btn');
   button.disabled = true;
   button.classList.add('spinning');
-  renderState('正在加载公开资讯...', '正在从多个公开 RSS 源获取最新 AI 资讯');
+  renderState('正在加载公开资讯...', '正在从内置官网与公开 RSS 源获取最新 AI 资讯');
 
   try {
-    const results = await Promise.allSettled(PUBLIC_FEEDS.map(async (feed) => {
+    const requests = PUBLIC_FEEDS.map((feed) => ({
+      name: feed.name,
+      url: `/api/rss?name=${encodeURIComponent(feed.id)}&t=${Date.now()}`,
+    })).concat(customSources.filter((source) => source.enabled).map((source) => ({
+      name: source.name,
+      url: `/api/rss?url=${encodeURIComponent(source.url)}&label=${encodeURIComponent(source.name)}&t=${Date.now()}`,
+    })));
+    const results = await Promise.allSettled(requests.map(async (feed) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
       try {
-        const response = await fetch(`/api/rss?name=${encodeURIComponent(feed.id)}`, {
+        const response = await fetch(feed.url, {
           cache: 'no-store',
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`${feed.name}: HTTP ${response.status}`);
-        const data = await response.json();
-        return Array.isArray(data.items) ? data.items : [];
+        let data = null;
+        try { data = await response.json(); } catch (_) { /* use status only */ }
+        if (!response.ok) {
+          const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`;
+          throw new Error(`${feed.name}: ${detail}`);
+        }
+        return data && Array.isArray(data.items) ? data.items : [];
       } finally {
         clearTimeout(timer);
       }
@@ -659,11 +878,15 @@ async function loadPublicNews() {
     if (!normalized.length) throw new Error('公开资讯字段校验失败');
     allNews = normalized.slice(0, 80);
     expandedDates.clear();
-    resetToFeedView();
     visibleNews = allNews.slice();
     lastFetchedAt = new Date();
     setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
-    renderNews();
+    if (keepSourcesView) {
+      renderSources();
+    } else {
+      resetToFeedView();
+      renderNews();
+    }
   } catch (error) {
     showError('公开资讯加载失败', error && error.message ? error.message : String(error), false);
   } finally {
@@ -867,6 +1090,14 @@ function handleNav(element) {
     return;
   }
 
+  if (element.dataset.nav === '信源') {
+    currentView = 'sources';
+    activeFilter = '全部';
+    syncFilterButtons();
+    renderSources();
+    return;
+  }
+
   if (element.dataset.available === 'false') {
     renderState(`「${element.dataset.nav}」尚未实现`, '当前版本提供资讯流、当日热点、收藏与标签筛选，其余入口为规划占位。');
     return;
@@ -883,7 +1114,7 @@ function handleNav(element) {
 }
 
 function setFilter(element) {
-  if (currentView === 'favorites') resetToFeedView();
+  if (currentView !== 'feed') resetToFeedView();
   activeFilter = element.dataset.filter;
   syncFilterButtons();
   if (allNews.length) renderNews();
@@ -916,6 +1147,8 @@ document.addEventListener('click', (event) => {
       case 'refresh': loadPublicNews(); return;
       case 'toggle-sidebar': toggleSidebar(); return;
       case 'toggle-date': toggleDate(actionElement.dataset.date); return;
+      case 'toggle-source': toggleSource(actionElement.dataset.sourceId); return;
+      case 'remove-source': removeSource(actionElement.dataset.sourceId); return;
       default: break;
     }
   }
@@ -935,6 +1168,13 @@ document.addEventListener('click', (event) => {
 document.addEventListener('change', (event) => {
   if (event.target && event.target.id === 'provider-select') {
     applyProviderPreset(event.target.value);
+  }
+});
+
+document.addEventListener('submit', (event) => {
+  if (event.target && event.target.id === 'source-form') {
+    event.preventDefault();
+    addSource();
   }
 });
 
@@ -958,7 +1198,9 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('DOMContentLoaded', () => {
   loadSettings();
   loadFavorites();
+  loadCustomSources();
   updateFavCount();
+  updateSourceCount();
   closeSettings();
   loadPublicNews();
 });
