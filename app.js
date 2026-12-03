@@ -45,9 +45,11 @@ let lastFetchedAt = null;
 const FAV_STORAGE_KEY = 'ai_hot_favorites';
 const HOTSPOT_MIN_SCORE = 85;
 const HOTSPOT_LIMIT = 6;
+const DATE_WINDOW_DAYS = 7;
 let favorites = [];
 let hotspots = [];
 let currentView = 'feed';
+const expandedDates = new Set();
 
 function escHtml(value) {
   return String(value == null ? '' : value)
@@ -233,7 +235,9 @@ function computeHotspots() {
   const high = allNews.filter((item) => item.score !== null && item.score >= HOTSPOT_MIN_SCORE);
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
-  const todayHigh = high.filter((item) => item.publishedAt && item.publishedAt.getTime() >= todayStart.getTime());
+  const tomorrowStart = new Date(todayStart);
+  tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+  const todayHigh = high.filter((item) => item.publishedAt && item.publishedAt.getTime() >= todayStart.getTime() && item.publishedAt.getTime() < tomorrowStart.getTime());
   const isToday = todayHigh.length > 0;
   const pool = (isToday ? todayHigh : high).slice();
   pool.sort((a, b) => {
@@ -278,8 +282,7 @@ function hotspotsHtml() {
       </section>`;
 }
 
-function cardRowHtml(item, index, prefix) {
-  const isLast = index === visibleNews.length - 1;
+function cardRowHtml(item, index, prefix, isLast) {
   const time = item.publishedAt
     ? item.publishedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     : '--:--';
@@ -322,22 +325,113 @@ function renderList(items, options) {
   const parts = [];
   if (opts.showHotspots) parts.push(hotspotsHtml());
   parts.push(`<div class="date-label">${escHtml(datePart + timePart + (opts.label || '共 ' + items.length + ' 条'))}</div>`);
-  items.forEach((item, index) => parts.push(cardRowHtml(item, index, opts.favPrefix || 'n')));
+  items.forEach((item, index) => parts.push(cardRowHtml(item, index, opts.favPrefix || 'n', index === items.length - 1)));
   $('feed').innerHTML = parts.join('');
+}
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function dateGroup(items) {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const start = new Date(today);
+  start.setDate(start.getDate() - (DATE_WINDOW_DAYS - 1));
+
+  const buckets = new Map();
+  for (let offset = DATE_WINDOW_DAYS - 1; offset >= 0; offset -= 1) {
+    const date = new Date(today);
+    date.setDate(date.getDate() - offset);
+    buckets.set(dateKey(date), []);
+  }
+
+  const recent = [];
+  items.forEach((item) => {
+    if (!item.publishedAt) return;
+    const time = item.publishedAt.getTime();
+    if (time < start.getTime() || time >= tomorrow.getTime()) return;
+    const key = dateKey(item.publishedAt);
+    if (!buckets.has(key)) return;
+    buckets.get(key).push(item);
+    recent.push(item);
+  });
+
+  const days = Array.from(buckets, ([key, rows]) => ({
+    key,
+    rows: rows.sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime()),
+  })).reverse();
+  const ordered = days.flatMap((day) => day.rows);
+  const indexes = new Map(ordered.map((item, index) => [item, index]));
+  days.forEach((day) => {
+    day.rows = day.rows.map((item) => ({ item, index: indexes.get(item) }));
+  });
+
+  return { total: recent.length, days };
+}
+
+function dateHeading(key) {
+  const [year, month, day] = key.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  const today = dateKey(new Date());
+  const prefix = key === today ? '今天' : date.toLocaleDateString('zh-CN', { weekday: 'long' });
+  return `${prefix} · ${month}月${day}日`;
+}
+
+function toggleDate(key) {
+  if (!key) return;
+  if (expandedDates.has(key)) expandedDates.delete(key);
+  else expandedDates.add(key);
+  const panel = document.getElementById(`day-panel-${key}`);
+  const button = document.querySelector(`[data-date="${key}"]`);
+  if (panel) panel.hidden = !expandedDates.has(key);
+  if (button) button.setAttribute('aria-expanded', String(expandedDates.has(key)));
+}
+
+function renderDateGroups(grouped) {
+  const available = grouped.days.filter((day) => day.rows.length).map((day) => day.key);
+  const hasVisibleDate = available.some((key) => expandedDates.has(key));
+  if (!expandedDates.size || (available.length && !hasVisibleDate)) {
+    const defaultKey = available.includes(dateKey(new Date())) ? dateKey(new Date()) : available[available.length - 1];
+    if (defaultKey) expandedDates.add(defaultKey);
+  }
+
+  return grouped.days.map((day) => {
+    const expanded = expandedDates.has(day.key);
+    const rows = day.rows.map(({ item, index }, rowIndex) => (
+      cardRowHtml(item, index, 'n', rowIndex === day.rows.length - 1)
+    )).join('');
+    const content = day.rows.length
+      ? `<div class="day-items">${rows}</div>`
+      : '<div class="day-empty">当天暂无资讯</div>';
+    return `
+      <section class="day-group">
+        <button class="day-header" type="button" data-action="toggle-date" data-date="${day.key}" aria-expanded="${expanded}" aria-controls="day-panel-${day.key}">
+          <span class="day-chevron" aria-hidden="true"></span>
+          <span class="day-title">${escHtml(dateHeading(day.key))}</span>
+          <span class="day-count">${day.rows.length} 条</span>
+        </button>
+        <div class="day-panel" id="day-panel-${day.key}" role="region" aria-label="${escHtml(dateHeading(day.key))}"${expanded ? '' : ' hidden'}>${content}</div>
+      </section>`;
+  }).join('');
 }
 
 function renderNews() {
   const filtered = activeFilter === '全部'
     ? allNews.slice()
     : allNews.filter((item) => item.tags.includes(activeFilter));
-  visibleNews = filtered;
-  renderList(visibleNews, {
-    showHotspots: true,
-    emptyTitle: '该分类暂无资讯',
-    emptyDetail: '切换到「全部」，或点击右上角「刷新」重新获取。',
-    label: '共 ' + visibleNews.length + ' 条',
-    favPrefix: 'n',
-  });
+  const grouped = dateGroup(filtered);
+  visibleNews = grouped.days.flatMap((day) => day.rows.map(({ item }) => item));
+  const fetched = lastFetchedAt
+    ? '数据获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · '
+    : '';
+  $('feed').innerHTML = [
+    hotspotsHtml(),
+    `<div class="date-label">${escHtml(fetched + '最近 7 天 · 共 ' + grouped.total + ' 条')}</div>`,
+    renderDateGroups(grouped),
+  ].join('');
 }
 
 function renderFavorites() {
@@ -564,6 +658,7 @@ async function loadPublicNews() {
     const normalized = normalizeNews(ranked);
     if (!normalized.length) throw new Error('公开资讯字段校验失败');
     allNews = normalized.slice(0, 80);
+    expandedDates.clear();
     resetToFeedView();
     visibleNews = allNews.slice();
     lastFetchedAt = new Date();
@@ -596,6 +691,7 @@ async function loadNews() {
     if (!items.length) throw new Error('未解析到有效资讯');
 
     allNews = items;
+    expandedDates.clear();
     resetToFeedView();
     lastFetchedAt = new Date();
     setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
@@ -819,6 +915,7 @@ document.addEventListener('click', (event) => {
       case 'clear-settings': clearSettings(); return;
       case 'refresh': loadPublicNews(); return;
       case 'toggle-sidebar': toggleSidebar(); return;
+      case 'toggle-date': toggleDate(actionElement.dataset.date); return;
       default: break;
     }
   }

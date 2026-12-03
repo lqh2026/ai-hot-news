@@ -309,6 +309,36 @@
   .tl-card > .fav-btn { position: absolute; top: 12px; right: 12px; }
   .card-title { padding-right: 30px; }
   .fav-count { margin-left: auto; font-size: 10px; color: var(--text3); }
+
+  /* 最近 7 天按日期分组 */
+  .day-group { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg2); margin-bottom: 10px; overflow: hidden; }
+  .day-header {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 13px 16px; border: none; background: transparent;
+    color: var(--text); font: inherit; text-align: left; cursor: pointer;
+    transition: background .15s;
+  }
+  .day-header:hover { background: var(--bg3); }
+  .day-header:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+  .day-chevron { width: 7px; height: 7px; border-right: 1.5px solid var(--text3); border-bottom: 1.5px solid var(--text3); transform: rotate(-45deg); transition: transform .15s; flex-shrink: 0; }
+  .day-header[aria-expanded="true"] .day-chevron { transform: rotate(45deg); }
+  .day-title { font-size: 13px; font-weight: 600; }
+  .day-count { margin-left: auto; font-size: 11px; color: var(--text3); }
+  .day-panel { border-top: 1px solid var(--border); padding: 16px; }
+  .day-panel[hidden] { display: none; }
+  .day-items .tl-item:last-child { margin-bottom: 0; }
+  .day-empty { padding: 12px 0; font-size: 12px; color: var(--text3); text-align: center; }
+
+  @media (max-width: 680px) {
+    #feed { padding: 16px 12px; }
+    .day-header { padding: 12px; }
+    .day-panel { padding: 12px; }
+    .hot-grid { grid-template-columns: 1fr; }
+    .tl-item { gap: 9px; }
+    .tl-left { min-width: 38px; }
+    .tl-card { padding: 12px; }
+    .card-reason { max-width: 180px; }
+  }
 </style>
 </head>
 <body>
@@ -411,6 +441,6 @@
   </div>
 </div>
 
-<script src="app.js?v=20261202b" defer></script>
+<script src="app.js?v=20261203" defer></script>
 </body>
 </html>
