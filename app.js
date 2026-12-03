@@ -18,7 +18,8 @@ const MODEL_PROVIDERS = [
 ];
 
 const PUBLIC_FEEDS = [
-  { id: 'anthropic', name: 'Anthropic News', official: true },
+  { id: 'anthropic', name: 'Anthropic News', official: true, note: 'https://www.anthropic.com/news · 每次刷新实时解析官方 Newsroom' },
+  { id: 'xinzhiyuan', name: '新智元公众号', official: true, note: '微信公众号 · 经公开 wechat2rss 源实时抓取' },
   { id: 'qbitai', name: '量子位' },
   { id: '36kr', name: '36氪快讯' },
   { id: 'geekpark', name: '极客公园' },
@@ -294,7 +295,7 @@ function builtinSourceRows() {
     <div class="source-row">
       <div class="source-main">
         <div class="source-name">${escHtml(feed.name)}${feed.official ? '<span class="source-badge official">官方</span>' : ''}</div>
-        <div class="source-url">${feed.official ? 'https://www.anthropic.com/news · 每次刷新实时解析官方 Newsroom' : `内置 RSS · /api/rss?name=${escHtml(feed.id)}`}</div>
+        <div class="source-url">${feed.note || `内置 RSS · /api/rss?name=${escHtml(feed.id)}`}</div>
       </div>
       <span class="source-state">内置</span>
     </div>`).join('');
@@ -452,6 +453,30 @@ function favButtonHtml(item, index, prefix) {
   return `<button class="fav-btn${active ? ' active' : ''}" data-fav="${prefix}:${index}" type="button" aria-label="${active ? '取消收藏' : '加入收藏'}" title="${active ? '取消收藏' : '加入收藏'}">${active ? '★' : '☆'}</button>`;
 }
 
+function hotspotReason(item) {
+  const points = [];
+  if (item.score !== null) points.push(`评分 ${item.score}，达到热点入选线`);
+  if (item.publishedAt) {
+    const hours = (Date.now() - item.publishedAt.getTime()) / 3600000;
+    if (hours >= 0 && hours < 24) points.push('24 小时内发布，时效性强');
+    else if (hours >= 24 && hours < 72) points.push('近三天发布，仍具较高时效');
+  }
+  const source = String(item.source || '');
+  if (/anthropic|openai|official|官方|公众号/i.test(source)) points.push('来自官方信源，属于一手信息');
+  else if (source) points.push(`来自 ${source}，可作为行业动向参考`);
+
+  const text = `${item.title} ${item.desc} ${(item.tags || []).join(' ')}`;
+  let topic = '';
+  if (/ipo|融资|收购|上市|funding|s-1/i.test(text)) topic = '涉及融资或上市进展';
+  else if (/模型|claude|gpt|gemini|deepseek|qwen|大模型|llm/i.test(text)) topic = '涉及大模型关键进展';
+  else if (/agent|智能体/i.test(text)) topic = '涉及智能体方向';
+  else if (/研究|论文|research|science|科学/i.test(text)) topic = '包含研究进展';
+  else if (/开源|open source|github/i.test(text)) topic = '涉及开源项目';
+  else if (/发布|推出|上线|launch|introducing|release|update|更新|升级/i.test(text)) topic = '包含产品或功能更新';
+  if (topic) points.push(topic);
+  return `${points.slice(0, 3).join('；')}。`;
+}
+
 function hotspotsHtml() {
   const result = computeHotspots();
   const rows = result.list.map((item, index) => {
@@ -459,9 +484,6 @@ function hotspotsHtml() {
       ? item.publishedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       : '时间未标注';
     const desc = item.desc || '暂无摘要';
-    const reason = item.reason
-      ? `<div class="hot-reason">推荐理由：${escHtml(item.reason)}</div>`
-      : '';
     return `
         <div class="hot-item" data-hot="${index}" role="link" tabindex="0">
           <span class="hot-rank">${index + 1}</span>
@@ -473,7 +495,7 @@ function hotspotsHtml() {
             </div>
             <div class="hot-meta">来源：${escHtml(item.source)} · ${escHtml(time)}</div>
             <div class="hot-desc">${escHtml(desc)}</div>
-            ${reason}
+            <div class="hot-reason">推荐原因：${escHtml(hotspotReason(item))}</div>
           </div>
         </div>`;
   }).join('');
