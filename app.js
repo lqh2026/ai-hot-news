@@ -31,6 +31,7 @@ const PUBLIC_FEEDS = [
 ];
 
 const STORAGE_KEY = 'ai_hot_api_config';
+const THEME_STORAGE_KEY = 'ai_hot_theme';
 const LEGACY_STORAGE_KEY = 'ai_hot_api_key';
 const MODEL_TIMEOUT_MS = 60000;
 const MODEL_MAX_TOKENS = 4000;
@@ -115,6 +116,38 @@ function normalizeNews(value) {
       publishedAt: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null,
     };
   }).filter(Boolean);
+}
+
+function applyTheme(theme, persist) {
+  const normalized = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = normalized;
+  const label = $('theme-toggle-label');
+  if (label) label.textContent = normalized === 'light' ? '深色模式' : '浅色模式';
+  const button = document.querySelector('[data-action="toggle-theme"]');
+  if (button) button.setAttribute('aria-label', normalized === 'light' ? '切换到深色背景' : '切换到浅色背景');
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, normalized); } catch (_) { /* no-op */ }
+  }
+}
+
+function loadTheme() {
+  let saved = '';
+  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || ''; } catch (_) { saved = ''; }
+  applyTheme(saved === 'light' ? 'light' : 'dark', false);
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  applyTheme(next, true);
+}
+
+function updateClock() {
+  const now = new Date();
+  const date = now.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  const weekday = now.toLocaleDateString('zh-CN', { weekday: 'short' });
+  const time = now.toLocaleTimeString('zh-CN', { hour12: false });
+  const clock = $('live-clock');
+  if (clock) clock.textContent = `${date} ${weekday} ${time}`;
 }
 
 function setUpdateLabel(text) {
@@ -1168,6 +1201,7 @@ document.addEventListener('click', (event) => {
       case 'clear-settings': clearSettings(); return;
       case 'refresh': loadPublicNews(); return;
       case 'toggle-sidebar': toggleSidebar(); return;
+      case 'toggle-theme': toggleTheme(); return;
       case 'toggle-date': toggleDate(actionElement.dataset.date); return;
       case 'toggle-source': toggleSource(actionElement.dataset.sourceId); return;
       case 'remove-source': removeSource(actionElement.dataset.sourceId); return;
@@ -1218,6 +1252,9 @@ document.addEventListener('keydown', (event) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+  loadTheme();
+  updateClock();
+  setInterval(updateClock, 1000);
   loadSettings();
   loadFavorites();
   loadCustomSources();
