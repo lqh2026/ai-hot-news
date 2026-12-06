@@ -705,10 +705,383 @@ function renderFavorites() {
   });
 }
 
+// ---------- 重置监控 ----------
+const RESET_PLATFORM_ORDER = ['codex', 'antigravity', 'claude', 'grok'];
+const RESET_PLATFORM_META = {
+  codex: { name: 'Codex', owner: 'OpenAI 的 Tibo', handle: 'thsottiaux', display: 'Tibo' },
+  antigravity: { name: 'Antigravity', owner: 'Google 的 Varun', handle: '_mohansolo', display: 'Varun' },
+  claude: { name: 'Claude', owner: 'Anthropic 的 ClaudeDevs 和 Lydia', handle: 'ClaudeDevs', display: 'ClaudeDevs' },
+  grok: { name: 'Grok Bot', owner: 'xAI 的 @bot', handle: 'bot', display: 'Grok Bot' },
+};
+let resetEvents = [];
+let resetPlatforms = {};
+let resetUpdatedAt = '';
+let resetSync = null;
+let resetLoading = false;
+let resetError = '';
+let resetPlatform = 'codex';
+let resetMonth = null; // 'YYYY-MM'
+let resetDay = null;   // 'YYYY-MM-DD'
+const resetTweetCache = new Map();
+const resetOpenTweets = new Set();
+
+function resetLocalDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function resetLocalTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function resetShortDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function resetEventsFor(platform) {
+  return resetEvents.filter((e) => e.p === platform);
+}
+
+function resetStats(platform) {
+  const rows = resetEventsFor(platform);
+  const now = Date.now();
+  const windowMs = 90 * 24 * 3600 * 1000;
+  const recent = rows.filter((e) => now - new Date(e.t).getTime() <= windowMs && new Date(e.t).getTime() <= now);
+  const resets = recent.filter((e) => e.k === 'reset');
+  const banked = recent.filter((e) => e.k === 'banked');
+  const lastReset = rows.find((e) => e.k === 'reset');
+  let gap = null;
+  const sorted = resets.map((e) => new Date(e.t).getTime()).sort((a, b) => b - a);
+  if (sorted.length >= 2) {
+    let total = 0;
+    for (let i = 0; i < sorted.length - 1; i += 1) total += sorted[i] - sorted[i + 1];
+    gap = total / (sorted.length - 1) / (24 * 3600 * 1000);
+  }
+  return {
+    resets: resets.length,
+    banked: banked.length,
+    gap,
+    lastReset,
+  };
+}
+
+function resetTweetId(url) {
+  const match = /status\/(\d+)/.exec(String(url || ''));
+  return match ? match[1] : '';
+}
+
+function resetTweetCardHtml(event, key) {
+  const meta = RESET_PLATFORM_META[event.p] || {};
+  const id = resetTweetId(event.u);
+  const open = resetOpenTweets.has(key);
+  const cached = resetTweetCache.get(id);
+  const body = cached && cached.text
+    ? escHtml(cached.text)
+    : (event.x ? escHtml(event.x) : '该条记录未收录帖子文本，点击下方「英文原文」从官方帖子加载。');
+  const avatar = cached && cached.avatar
+    ? `<img class="reset-tweet-avatar" src="${escHtml(cached.avatar)}" alt="">`
+    : `<span class="reset-tweet-avatar placeholder">${escHtml((meta.display || 'X').slice(0, 1))}</span>`;
+  return `
+    <div class="reset-tweet">
+      <div class="reset-tweet-head">
+        ${avatar}
+        <div class="reset-tweet-id">
+          <div class="reset-tweet-name">${escHtml((cached && cached.name) || meta.display || '')}</div>
+          <div class="reset-tweet-handle">@${escHtml((cached && cached.handle) || meta.handle || '')}</div>
+        </div>
+        <span class="reset-tag">${event.k === 'banked' ? '重置卡' : '额度重置'}</span>
+      </div>
+      <div class="reset-tweet-body">${body}</div>
+      <div class="reset-tweet-foot">
+        <span class="reset-tweet-time">${escHtml(resetShortDate(event.t))} ${escHtml(resetLocalTime(event.t))}</span>
+        <a class="reset-x-link" href="${escHtml(event.u)}" target="_blank" rel="noopener noreferrer">在 X 查看 ↗</a>
+      </div>
+      <button class="reset-raw-toggle" type="button" data-action="toggle-tweet" data-tweet-id="${escHtml(id)}" data-tweet-key="${escHtml(key)}" aria-expanded="${open ? 'true' : 'false'}">${open ? '收起英文原文' : '英文原文'}</button>
+      ${open ? `<div class="reset-raw" data-raw-for="${escHtml(id)}">${cached ? (cached.error ? escHtml(cached.error) : escHtml(cached.text || '官方帖子未返回文本，请点击「在 X 查看」。')) : '正在加载官方帖子…'}</div>` : ''}
+    </div>`;
+}
+
+function resetLatestHtml(platform) {
+  const rows = resetEventsFor(platform);
+  if (!rows.length) {
+    return '<div class="reset-card"><div class="reset-empty">暂无该平台的官方重置记录。</div></div>';
+  }
+  const latest = rows[0];
+  const upcoming = rows.find((e) => new Date(e.t).getTime() > Date.now());
+  const meta = RESET_PLATFORM_META[platform];
+  const isBanked = latest.k === 'banked';
+  const headline = isBanked
+    ? `上一次重置卡发放：${new Date(latest.t).getMonth() + 1}月${new Date(latest.t).getDate()}日确认`
+    : `上一次额度重置：${new Date(latest.t).getMonth() + 1}月${new Date(latest.t).getDate()}日确认`;
+  const expiry = latest.e
+    ? `<div class="reset-note">重置卡有效期至 ${escHtml(resetShortDate(latest.e))} ${escHtml(resetLocalTime(latest.e))}（北京时间）。</div>`
+    : '';
+  return `
+    <div class="reset-card">
+      <div class="reset-card-main">
+        <div class="reset-status"><span class="reset-dot"></span>${upcoming ? '已有新的待生效预告' : '暂无新的待生效预告'}</div>
+        <div class="reset-headline">${escHtml(headline)}</div>
+        <div class="reset-scope">适用范围：${escHtml(latest.s || '未说明适用范围')}</div>
+        ${expiry}
+        <div class="reset-note">确认帖时间不代表精确到账时间。不预测尚未宣布的下一次重置。${escHtml(meta.display)} 发布后，这里会第一时间更新预计时间与原帖。</div>
+      </div>
+      ${resetTweetCardHtml(latest, platform + ':' + latest.t)}
+    </div>`;
+}
+
+function resetStatsHtml(platform) {
+  const stats = resetStats(platform);
+  const gap = stats.gap === null ? '—' : `${stats.gap.toFixed(1)} 天`;
+  const last = stats.lastReset
+    ? `${new Date(stats.lastReset.t).getMonth() + 1}月${new Date(stats.lastReset.t).getDate()}日`
+    : '—';
+  const cells = [
+    ['近 90 天额度重置', `${stats.resets} 次`],
+    ['近 90 天重置卡', `${stats.banked} 次`],
+    ['通常间隔', gap],
+    ['上次额度重置', last],
+  ];
+  return `<div class="reset-stats">${cells.map(([label, value]) => `
+    <div class="reset-stat">
+      <div class="reset-stat-label">${escHtml(label)}</div>
+      <div class="reset-stat-value">${escHtml(value)}</div>
+    </div>`).join('')}</div>
+    <div class="reset-foot">推算记录也计入统计。</div>`;
+}
+
+function resetMonthKey(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+}
+
+function resetCalendarHtml(platform) {
+  const [year, month] = resetMonth.split('-').map(Number);
+  const first = new Date(year, month - 1, 1);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const lead = (first.getDay() + 6) % 7; // 周一为首列
+  const todayKey = resetLocalDate(new Date().toISOString());
+  const byDay = new Map();
+  resetEventsFor(platform).forEach((e) => {
+    const key = resetLocalDate(e.t);
+    if (!key || !key.startsWith(resetMonth)) return;
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push(e);
+  });
+  const monthCount = resetEventsFor(platform).filter((e) => (resetLocalDate(e.t) || '').startsWith(resetMonth)).length;
+  const cells = [];
+  for (let i = 0; i < lead; i += 1) cells.push('<div class="reset-day is-blank"></div>');
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const pad = (n) => String(n).padStart(2, '0');
+    const key = `${year}-${pad(month)}-${pad(d)}`;
+    const rows = byDay.get(key) || [];
+    const isToday = key === todayKey;
+    const isSelected = key === resetDay;
+    const classes = ['reset-day'];
+    if (rows.length) classes.push('has-event');
+    if (rows.some((e) => e.k === 'banked')) classes.push('is-banked');
+    if (isToday) classes.push('is-today');
+    if (isSelected) classes.push('is-selected');
+    const marks = rows.length
+      ? `<span class="reset-day-mark">${rows[0].k === 'banked' ? '重置卡' : '额度重置'}</span>`
+      : '';
+    cells.push(`<button class="${classes.join(' ')}" type="button" data-action="select-reset-day" data-day="${key}" aria-label="${key}${rows.length ? ' 有重置记录' : ' 无记录'}"><span class="reset-day-num">${d}${isToday ? '<i class="reset-today-dot"></i>' : ''}</span>${marks}</button>`);
+  }
+  const trailing = (7 - (cells.length % 7)) % 7;
+  for (let i = 0; i < trailing; i += 1) cells.push('<div class="reset-day is-blank"></div>');
+  return `
+    <div class="reset-calendar">
+      <div class="reset-cal-head">
+        <div>
+          <div class="reset-cal-title">${year} 年 ${month} 月</div>
+          <div class="reset-cal-count">${monthCount ? `本月 额度重置 ${monthCount} 次` : '本月没有记录'}</div>
+        </div>
+        <div class="reset-cal-nav">
+          <button class="reset-cal-btn" type="button" data-action="reset-month" data-delta="-1" aria-label="上个月">‹</button>
+          <button class="reset-cal-btn" type="button" data-action="reset-month" data-delta="1" aria-label="下个月">›</button>
+        </div>
+      </div>
+      <div class="reset-weekdays">${['一', '二', '三', '四', '五', '六', '日'].map((w) => `<span>${w}</span>`).join('')}</div>
+      <div class="reset-days">${cells.join('')}</div>
+      <div class="reset-legend">
+        <span><i class="reset-lg reset-lg-reset"></i>额度重置</span>
+        <span><i class="reset-lg reset-lg-banked"></i>重置卡</span>
+        <span><i class="reset-lg reset-lg-forecast"></i>已预告或推算，到账未核实</span>
+      </div>
+    </div>`;
+}
+
+function resetDayPanelHtml(platform) {
+  const rows = resetEventsFor(platform).filter((e) => resetLocalDate(e.t) === resetDay);
+  const [y, m, d] = resetDay.split('-').map(Number);
+  const isToday = resetDay === resetLocalDate(new Date().toISOString());
+  const title = `${m} 月 ${d} 日${isToday ? ' 今天' : ''}`;
+  if (!rows.length) {
+    const latest = resetEventsFor(platform)[0];
+    const nearest = latest ? `最近一条相关帖子：${resetShortDate(latest.t)} ${resetLocalTime(latest.t)}` : '';
+    return `
+      <div class="reset-daypanel">
+        <div class="reset-daypanel-head"><span class="reset-daypanel-date">${escHtml(title)}</span><span class="reset-daypanel-year">${y}</span></div>
+        <div class="reset-daypanel-empty">
+          <div class="reset-empty-icon">📅</div>
+          <div class="reset-empty-title">这一天没有记录</div>
+          ${nearest ? `<div class="reset-empty-sub">${escHtml(nearest)}</div>` : ''}
+          <div class="reset-empty-hint">暂未收录这一天的重置或发卡记录。点日历上带标签的日期查看已有记录。</div>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="reset-daypanel">
+      <div class="reset-daypanel-head"><span class="reset-daypanel-date">${escHtml(title)}</span><span class="reset-daypanel-year">${y}</span></div>
+      <div class="reset-daypanel-body">
+        ${rows.map((e) => `
+          <div class="reset-dayitem">
+            <div class="reset-dayitem-status"><span class="reset-dot"></span>${escHtml(RESET_PLATFORM_META[platform].display)} 已确认</div>
+            <div class="reset-dayitem-title">${escHtml(RESET_PLATFORM_META[platform].name)} ${e.k === 'banked' ? '重置卡发放' : '额度重置'}</div>
+            <div class="reset-dayitem-meta">确认帖 ${escHtml(resetShortDate(e.t))} ${escHtml(resetLocalTime(e.t))}（发帖时间，非精确到账时间）</div>
+            <div class="reset-dayitem-scope">适用范围：${escHtml(e.s || '未说明适用范围')}</div>
+            ${e.e ? `<div class="reset-dayitem-meta">有效期至 ${escHtml(resetShortDate(e.e))} ${escHtml(resetLocalTime(e.e))}</div>` : ''}
+            ${resetTweetCardHtml(e, platform + ':' + e.t)}
+          </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+function resetStamp(iso) {
+  if (!iso) return '—';
+  const date = resetLocalDate(iso);
+  const time = resetLocalTime(iso);
+  return date ? date + (time ? ' ' + time : '') : '—';
+}
+
+function resetSourceHtml() {
+  const tail = '确认帖时间不等于你的账号到账时间。';
+  if (!resetSync) {
+    return `<div class="reset-source">数据来自各平台官方 X 账号公告，更新于 ${escHtml(resetStamp(resetUpdatedAt))}。${tail}</div>`;
+  }
+  if (resetSync.ok) {
+    return `<div class="reset-source">数据来自各平台官方 X 账号公告，每 15 分钟自动同步一次，最近同步 ${escHtml(resetStamp(resetSync.syncedAt))}（${Number(resetSync.live) || 0}/${Number(resetSync.total) || 0} 个来源正常）。${tail}</div>`;
+  }
+  const reason = resetSync.error ? `（${escHtml(resetSync.error)}）` : '';
+  return `<div class="reset-source">数据来自各平台官方 X 账号公告。自动同步暂不可用${reason}，当前显示内置快照，更新于 ${escHtml(resetStamp(resetUpdatedAt))}。${tail}</div>`;
+}
+
+function renderResets() {
+  if (resetLoading) {
+    $('feed').innerHTML = '<div class="reset-wrap"><div class="reset-loading">正在加载官方重置记录…</div></div>';
+    return;
+  }
+  if (resetError) {
+    $('feed').innerHTML = `<div class="reset-wrap"><div class="reset-error">${escHtml(resetError)}</div><button class="btn" type="button" data-action="reload-resets">重新加载</button></div>`;
+    return;
+  }
+  const meta = RESET_PLATFORM_META[resetPlatform];
+  $('feed').innerHTML = `
+    <div class="reset-wrap">
+      <div class="reset-head">
+        <div class="reset-title">重置监控</div>
+        <div class="reset-sub">盯着 ${escHtml(meta.owner)} 公布的 ${escHtml(meta.name)} 额度重置和重置卡发放：什么时候生效、谁能用上、原话怎么说</div>
+        <div class="reset-tz">全部为北京时间 · GMT+8</div>
+      </div>
+      <div class="reset-tabs" role="tablist">
+        ${RESET_PLATFORM_ORDER.map((id) => `
+          <button class="reset-tab${id === resetPlatform ? ' is-on' : ''}" type="button" role="tab" aria-selected="${id === resetPlatform}" data-action="select-reset-platform" data-platform="${id}">${escHtml(RESET_PLATFORM_META[id].name)}</button>`).join('')}
+      </div>
+      ${resetLatestHtml(resetPlatform)}
+      ${resetStatsHtml(resetPlatform)}
+      <div class="reset-cal-headline">重置日历</div>
+      <div class="reset-cal-desc">点日期查看当天的重置、发卡和原帖。</div>
+      <div class="reset-cal-grid">
+        ${resetCalendarHtml(resetPlatform)}
+        ${resetDayPanelHtml(resetPlatform)}
+      </div>
+      ${resetSourceHtml()}
+    </div>`;
+}
+
+async function loadResets() {
+  if (resetLoading) return;
+  resetLoading = true;
+  resetError = '';
+  renderResets();
+  try {
+    const response = await fetch('/api/resets', { cache: 'no-store' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    resetEvents = Array.isArray(data.events) ? data.events : [];
+    resetPlatforms = data.platforms || {};
+    resetUpdatedAt = data.updatedAt || '';
+    resetSync = data.sync || null;
+    if (!resetEvents.length) throw new Error('暂无重置记录');
+    if (!resetMonth) {
+      const latest = resetEventsFor(resetPlatform)[0];
+      resetMonth = resetLocalDate(latest ? latest.t : new Date().toISOString()).slice(0, 7);
+      resetDay = resetLocalDate(new Date().toISOString());
+    }
+  } catch (error) {
+    resetError = '加载重置记录失败：' + (error && error.message ? error.message : String(error));
+  } finally {
+    resetLoading = false;
+    if (currentView === 'resets') renderResets();
+  }
+}
+
+function selectResetPlatform(platform) {
+  if (!RESET_PLATFORM_META[platform]) return;
+  resetPlatform = platform;
+  const latest = resetEventsFor(platform)[0];
+  if (latest) resetMonth = resetLocalDate(latest.t).slice(0, 7);
+  renderResets();
+}
+
+function shiftResetMonth(delta) {
+  const [year, month] = resetMonth.split('-').map(Number);
+  const next = new Date(year, month - 1 + delta, 1);
+  resetMonth = resetMonthKey(next);
+  renderResets();
+}
+
+function selectResetDay(day) {
+  resetDay = day;
+  renderResets();
+}
+
+async function toggleResetTweet(id, key) {
+  if (!id) return;
+  if (resetOpenTweets.has(key)) {
+    resetOpenTweets.delete(key);
+    if (currentView === 'resets') renderResets();
+    return;
+  }
+  resetOpenTweets.add(key);
+  if (currentView === 'resets') renderResets();
+  if (resetTweetCache.has(id)) return;
+  try {
+    const response = await fetch('/api/tweet?id=' + encodeURIComponent(id), { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok || data.error) throw new Error(data.error || ('HTTP ' + response.status));
+    resetTweetCache.set(id, { text: data.text || '', name: data.name || '', handle: data.handle || '', avatar: data.avatar || '', error: '' });
+  } catch (error) {
+    resetTweetCache.set(id, { text: '', name: '', handle: '', avatar: '', error: '未能加载官方帖子原文，请点击「在 X 查看」。' });
+  }
+  if (currentView === 'resets') renderResets();
+}
+
 function renderCurrent() {
   if (currentView === 'sources') renderSources();
   else if (currentView === 'favorites') renderFavorites();
+  else if (currentView === 'resets') renderResets();
   else renderNews();
+}
+
+function setFilterBarVisible(visible) {
+  const bar = $('filter-bar');
+  if (bar) bar.hidden = !visible;
 }
 
 function syncNavHighlight(navLabel) {
@@ -720,6 +1093,7 @@ function syncNavHighlight(navLabel) {
 
 function resetToFeedView() {
   currentView = 'feed';
+  setFilterBarVisible(true);
   syncNavHighlight('精选');
 }
 
@@ -882,7 +1256,7 @@ function dedupePublicItems(items) {
 async function loadPublicNews(options) {
   if (loading) return;
   const opts = options || {};
-  const keepSourcesView = Boolean(opts.keepView && currentView === 'sources');
+  const keepSourcesView = Boolean(opts.keepView && (currentView === 'sources' || currentView === 'resets'));
   loading = true;
   const button = $('refresh-btn');
   button.disabled = true;
@@ -936,7 +1310,9 @@ async function loadPublicNews(options) {
     visibleNews = allNews.slice();
     lastFetchedAt = new Date();
     setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
-    if (keepSourcesView) {
+    if (currentView === 'resets') {
+      renderResets();
+    } else if (keepSourcesView) {
       renderSources();
     } else {
       resetToFeedView();
@@ -1136,6 +1512,7 @@ function handleNav(element) {
   element.classList.add('active');
   $('page-title').textContent = element.dataset.nav;
   $('sidebar').classList.remove('open');
+  if (element.dataset.nav !== '重置监控') setFilterBarVisible(true);
 
   if (element.dataset.nav === '收藏') {
     currentView = 'favorites';
@@ -1150,6 +1527,16 @@ function handleNav(element) {
     activeFilter = '全部';
     syncFilterButtons();
     renderSources();
+    return;
+  }
+
+  if (element.dataset.nav === '重置监控') {
+    currentView = 'resets';
+    activeFilter = '全部';
+    syncFilterButtons();
+    setFilterBarVisible(false);
+    if (!resetEvents.length && !resetLoading) loadResets();
+    else renderResets();
     return;
   }
 
@@ -1169,7 +1556,8 @@ function handleNav(element) {
 }
 
 function setFilter(element) {
-  if (currentView !== 'feed') resetToFeedView();
+  if (currentView !== 'feed' && currentView !== 'resets') resetToFeedView();
+  if (currentView === 'resets') { resetToFeedView(); }
   activeFilter = element.dataset.filter;
   syncFilterButtons();
   if (allNews.length) renderNews();
@@ -1204,6 +1592,11 @@ document.addEventListener('click', (event) => {
       case 'toggle-theme': toggleTheme(); return;
       case 'toggle-date': toggleDate(actionElement.dataset.date); return;
       case 'toggle-source': toggleSource(actionElement.dataset.sourceId); return;
+      case 'select-reset-platform': selectResetPlatform(actionElement.dataset.platform); return;
+      case 'select-reset-day': selectResetDay(actionElement.dataset.day); return;
+      case 'reset-month': shiftResetMonth(Number(actionElement.dataset.delta)); return;
+      case 'toggle-tweet': toggleResetTweet(actionElement.dataset.tweetId, actionElement.dataset.tweetKey); return;
+      case 'reload-resets': loadResets(); return;
       case 'remove-source': removeSource(actionElement.dataset.sourceId); return;
       default: break;
     }
