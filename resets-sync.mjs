@@ -60,7 +60,7 @@ function statusLink(url) {
   return match ? { handle: match[1], id: match[2], url: 'https://x.com/' + match[1] + '/status/' + match[2] } : null;
 }
 
-function cleanText(value, max = 600) {
+function resetCleanText(value, max = 600) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
@@ -111,7 +111,7 @@ function normalizeCodex(snapshot) {
       h: link ? link.handle : 'thsottiaux',
       u: link ? link.url : String(row.url || ''),
     };
-    const text = cleanText(row.text);
+    const text = resetCleanText(row.text);
     if (text) event.x = text;
     if (row.evidence !== 'Source announcement') event.v = 'observed';
     pushEvent(events, event);
@@ -148,8 +148,8 @@ function normalizeClaude(snapshot) {
       p: 'claude',
       t,
       k: row.type === 'banked' ? 'banked' : 'reset',
-      s: CLAUDE_SCOPE_MAP[row.scope] || cleanText(row.scope, 120) || '未说明适用范围',
-      h: cleanText(row.account, 40) || 'ClaudeDevs',
+      s: CLAUDE_SCOPE_MAP[row.scope] || resetCleanText(row.scope, 120) || '未说明适用范围',
+      h: resetCleanText(row.account, 40) || 'ClaudeDevs',
       u: link ? link.url : String(row.url || ''),
     };
     const usableUntil = toIsoZ(row.usable_until);
@@ -173,7 +173,7 @@ function normalizeGemini(snapshot) {
       p: 'antigravity',
       t,
       k: types.includes('banked_reset') ? 'banked' : 'reset',
-      s: cleanText(row.scope, 160) || 'Antigravity · Gemini 额度',
+      s: resetCleanText(row.scope, 160) || 'Antigravity · Gemini 额度',
       h: link.handle,
       u: link.url,
     };
@@ -199,7 +199,7 @@ function normalizeGrok(snapshot) {
       p: 'grok',
       t,
       k: types.includes('banked_reset') ? 'banked' : 'reset',
-      s: GROK_SCOPE_MAP[cleanText(row.scope, 120)] || 'Grok 用户（范围见原帖）',
+      s: GROK_SCOPE_MAP[resetCleanText(row.scope, 120)] || 'Grok 用户（范围见原帖）',
       h: link.handle,
       u: link.url,
     };
