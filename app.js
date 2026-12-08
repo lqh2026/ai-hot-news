@@ -27,37 +27,46 @@ const PUBLIC_FEEDS = [
   { id: 'ithome', name: 'IT之家' },
   { id: 'sspai', name: '少数派' },
   { id: 'solidot', name: 'Solidot' },
-  { id: 'openai', name: 'OpenAI News' },
+  { id: 'openai', name: 'OpenAI News', official: true, note: 'https://openai.com/news · 每次刷新实时解析官方 Newsroom' },
 ];
 
 const STORAGE_KEY = 'ai_hot_api_config';
 const THEME_STORAGE_KEY = 'ai_hot_theme';
 const LEGACY_STORAGE_KEY = 'ai_hot_api_key';
+const FAV_STORAGE_KEY = 'ai_hot_favorites';
+const SOURCE_STORAGE_KEY = 'ai_hot_custom_sources';
+const READ_STORAGE_KEY = 'ai_hot_read_ids';
+const SIDEBAR_STORAGE_KEY = 'ai_hot_sidebar_collapsed';
 const MODEL_TIMEOUT_MS = 60000;
 const MODEL_MAX_TOKENS = 4000;
+
+const MAX_CUSTOM_SOURCES = 12;
+const HOTSPOT_MIN_SCORE = 85;
+const HOTSPOT_LIMIT = 6;
+const DATE_WINDOW_DAYS = 7;
 
 const $ = (id) => document.getElementById(id);
 
 let allNews = [];
 let visibleNews = [];
 let activeFilter = '全部';
-let API_KEY = '';
+let activeSourceFilter = '全部';
+let feedMode = 'curated'; // 'curated' | 'all'
+let searchQuery = '';
+let sortBy = 'time'; // 'time' | 'score'
 let loading = false;
 let lastFetchedAt = null;
 
-const FAV_STORAGE_KEY = 'ai_hot_favorites';
-const SOURCE_STORAGE_KEY = 'ai_hot_custom_sources';
-const MAX_CUSTOM_SOURCES = 12;
-const HOTSPOT_MIN_SCORE = 85;
-const HOTSPOT_LIMIT = 6;
-const DATE_WINDOW_DAYS = 7;
 let favorites = [];
 let customSources = [];
+let readSet = new Set();
+let expandedAiMap = new Map();
 let sourceBusy = false;
 let sourceNotice = '';
 let hotspots = [];
-let currentView = 'feed';
+let currentView = 'feed'; // 'feed' | 'favorites' | 'sources' | 'resets'
 const expandedDates = new Set();
+let toastTimer = null;
 
 function escHtml(value) {
   return String(value == null ? '' : value)
@@ -76,6 +85,15 @@ function safeUrl(raw) {
   } catch (_) {
     return '';
   }
+}
+
+function showToast(message) {
+  const toast = $('toast');
+  if (!toast) return;
+  toast.textContent = message;
+  toast.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('visible'), 2400);
 }
 
 function parseModelText(text) {
@@ -141,17 +159,27 @@ function toggleTheme() {
   applyTheme(next, true);
 }
 
-function updateClock() {
-  const now = new Date();
-  const date = now.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
-  const weekday = now.toLocaleDateString('zh-CN', { weekday: 'short' });
-  const time = now.toLocaleTimeString('zh-CN', { hour12: false });
-  const clock = $('live-clock');
-  if (clock) clock.textContent = `${date} ${weekday} ${time}`;
+function applySidebarCollapsed(collapsed, persist) {
+  document.body.classList.toggle('sidebar-collapsed', Boolean(collapsed));
+  if (persist) {
+    try { localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0'); } catch (_) { /* no-op */ }
+  }
+}
+
+function loadSidebarCollapsed() {
+  let saved = '';
+  try { saved = localStorage.getItem(SIDEBAR_STORAGE_KEY) || ''; } catch (_) { saved = ''; }
+  applySidebarCollapsed(saved === '1', false);
+}
+
+function toggleSidebarCollapse() {
+  const next = !document.body.classList.contains('sidebar-collapsed');
+  applySidebarCollapsed(next, true);
 }
 
 function setUpdateLabel(text) {
-  $('update-time').textContent = text;
+  const el = $('update-time');
+  if (el) el.textContent = text;
 }
 
 function renderState(title, detail, actions) {
@@ -196,15 +224,36 @@ function showError(title, detail, canResetKey) {
   renderState(title, detail, actions);
 }
 
-function syncFilterButtons() {
-  document.querySelectorAll('.tag-btn').forEach((button) => {
-    button.classList.toggle('active', button.dataset.filter === activeFilter);
-  });
+function itemKey(item) {
+  if (!item) return '';
+  return safeUrl(item.url) || String(item.title || '').trim();
+}
+
+function loadReadSet() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || '[]'); } catch (_) { raw = null; }
+  readSet = new Set(Array.isArray(raw) ? raw.filter((v) => typeof v === 'string') : []);
+}
+
+function persistReadSet() {
+  try { localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(Array.from(readSet).slice(-300))); } catch (_) { /* no-op */ }
+}
+
+function isRead(item) {
+  const key = itemKey(item);
+  return Boolean(key) && readSet.has(key);
+}
+
+function markRead(item, readState = true) {
+  const key = itemKey(item);
+  if (!key) return;
+  if (readState) readSet.add(key);
+  else readSet.delete(key);
+  persistReadSet();
 }
 
 function favKey(item) {
-  if (!item) return '';
-  return safeUrl(item.url) || String(item.title || '').trim();
+  return itemKey(item);
 }
 
 function isFavorite(item) {
@@ -323,8 +372,55 @@ function sourceId() {
   return `src-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function builtinSourceRows() {
-  return PUBLIC_FEEDS.map((feed) => `
+function renderFilterBar() {
+  const bar = $('filter-bar');
+  if (!bar) return;
+
+  if (currentView === 'resets') {
+    bar.hidden = true;
+    return;
+  }
+
+  bar.hidden = false;
+  if (currentView === 'sources') {
+    const sourceFilters = ['全部', '官方', '内置', '自定义'];
+    bar.innerHTML = sourceFilters.map((label) => (
+      `<button class="tag-btn${activeSourceFilter === label ? ' active' : ''}" data-source-filter="${label}" type="button">${label}</button>`
+    )).join('');
+    return;
+  }
+
+  const tags = ['全部', ...CONFIG.ALLOWED_TAGS];
+  bar.innerHTML = tags.map((tag) => (
+    `<button class="tag-btn${activeFilter === tag ? ' active' : ''}" data-filter="${escHtml(tag)}" type="button">${escHtml(tag)}</button>`
+  )).join('');
+}
+
+function syncTopControls() {
+  const modeSwitch = $('feed-mode-switch');
+  const searchBox = $('search-box');
+  const sortSelect = $('sort-select');
+  const searchInput = $('search-input');
+
+  if (modeSwitch) modeSwitch.hidden = currentView !== 'feed';
+  if (searchBox) searchBox.hidden = currentView === 'resets';
+  if (sortSelect) sortSelect.hidden = currentView === 'sources' || currentView === 'resets';
+  if (searchInput) {
+    searchInput.placeholder = currentView === 'sources' ? '搜索信源名称或地址...' : '搜索标题、摘要或信源...';
+  }
+
+  document.querySelectorAll('.mode-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === feedMode);
+  });
+}
+
+function builtinSourceRows(query) {
+  return PUBLIC_FEEDS.filter((feed) => {
+    const type = feed.official ? '官方' : '内置';
+    if (activeSourceFilter !== '全部' && activeSourceFilter !== type) return false;
+    if (query && !`${feed.name} ${feed.note || ''} ${feed.id}`.toLowerCase().includes(query)) return false;
+    return true;
+  }).map((feed) => `
     <div class="source-row">
       <div class="source-main">
         <div class="source-name">${escHtml(feed.name)}${feed.official ? '<span class="source-badge official">官方</span>' : ''}</div>
@@ -334,9 +430,11 @@ function builtinSourceRows() {
     </div>`).join('');
 }
 
-function customSourceRows() {
-  if (!customSources.length) return '<div class="source-empty">尚未添加自定义信源。支持标准 RSS 2.0 或 Atom 地址。</div>';
-  return customSources.map((source) => `
+function customSourceRows(query) {
+  if (activeSourceFilter !== '全部' && activeSourceFilter !== '自定义') return '';
+  const filtered = customSources.filter((source) => !query || `${source.name} ${source.url}`.toLowerCase().includes(query));
+  if (!filtered.length) return '<div class="source-empty">尚未添加匹配的自定义信源。支持标准 RSS 2.0 或 Atom 地址。</div>';
+  return filtered.map((source) => `
     <div class="source-row">
       <div class="source-main">
         <div class="source-name">${escHtml(source.name)}<span class="source-badge${source.enabled ? '' : ' muted'}">${source.enabled ? '已启用' : '已停用'}</span></div>
@@ -351,6 +449,10 @@ function customSourceRows() {
 
 function renderSources() {
   const officialUrl = 'https://www.anthropic.com/news';
+  const query = searchQuery.trim().toLowerCase();
+  const builtinHtml = builtinSourceRows(query);
+  const customHtml = customSourceRows(query);
+
   $('feed').innerHTML = `
     <section class="source-panel">
       <div class="source-head">
@@ -362,7 +464,7 @@ function renderSources() {
       </div>
       <div class="source-note">Anthropic 官网当前未提供 RSS，内置信源会在每次打开页面或点击刷新时实时解析 <a href="${officialUrl}" target="_blank" rel="noopener noreferrer">官方 Newsroom</a>；自定义信源仅保存在本机浏览器。</div>
       <div id="source-notice" class="source-notice" aria-live="polite">${escHtml(sourceNotice)}</div>
-      <div class="source-list">${builtinSourceRows()}</div>
+      <div class="source-list">${builtinHtml || '<div class="source-empty">当前筛选下无内置信源</div>'}</div>
     </section>
     <section class="source-panel">
       <div class="source-head"><div class="source-title">添加自定义信源</div></div>
@@ -374,7 +476,7 @@ function renderSources() {
         <div id="source-error" class="source-error" aria-live="polite"></div>
         <button class="btn primary" id="source-submit" type="submit">验证并添加</button>
       </form>
-      <div class="source-list">${customSourceRows()}</div>
+      ${customHtml ? `<div class="source-list">${customHtml}</div>` : ''}
     </section>`;
   sourceNotice = '';
 }
@@ -455,15 +557,21 @@ function toggleFavorite(ref) {
   const key = favKey(item);
   if (!key) return;
   const at = favorites.findIndex((entry) => favKey(entry) === key);
-  if (at >= 0) favorites.splice(at, 1);
-  else favorites.unshift(item);
+  if (at >= 0) {
+    favorites.splice(at, 1);
+    showToast('已取消收藏');
+  } else {
+    favorites.unshift(item);
+    showToast('已加入收藏');
+  }
   persistFavorites();
   updateFavCount();
   renderCurrent();
 }
 
-function computeHotspots() {
-  const high = allNews.filter((item) => item.score !== null && item.score >= HOTSPOT_MIN_SCORE);
+function computeHotspots(poolList) {
+  const sourceList = Array.isArray(poolList) ? poolList : allNews;
+  const high = sourceList.filter((item) => item.score !== null && item.score >= HOTSPOT_MIN_SCORE);
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
   const tomorrowStart = new Date(todayStart);
@@ -488,58 +596,85 @@ function favButtonHtml(item, index, prefix) {
 
 function hotspotReason(item) {
   const points = [];
-  if (item.score !== null) points.push(`评分 ${item.score}，达到热点入选线`);
+  if (item.score !== null) points.push(`评分 ${item.score}`);
   if (item.publishedAt) {
     const hours = (Date.now() - item.publishedAt.getTime()) / 3600000;
-    if (hours >= 0 && hours < 24) points.push('24 小时内发布，时效性强');
-    else if (hours >= 24 && hours < 72) points.push('近三天发布，仍具较高时效');
+    if (hours >= 0 && hours < 24) points.push('24h 内热点');
+    else if (hours >= 24 && hours < 72) points.push('近期高热');
   }
   const source = String(item.source || '');
-  if (/anthropic|openai|official|官方|公众号/i.test(source)) points.push('来自官方信源，属于一手信息');
-  else if (source) points.push(`来自 ${source}，可作为行业动向参考`);
+  if (/anthropic|openai|official|官方|公众号/i.test(source)) points.push('官方一手信源');
+  else if (source) points.push(source);
 
   const text = `${item.title} ${item.desc} ${(item.tags || []).join(' ')}`;
-  let topic = '';
-  if (/ipo|融资|收购|上市|funding|s-1/i.test(text)) topic = '涉及融资或上市进展';
-  else if (/模型|claude|gpt|gemini|deepseek|qwen|大模型|llm/i.test(text)) topic = '涉及大模型关键进展';
-  else if (/agent|智能体/i.test(text)) topic = '涉及智能体方向';
-  else if (/研究|论文|research|science|科学/i.test(text)) topic = '包含研究进展';
-  else if (/开源|open source|github/i.test(text)) topic = '涉及开源项目';
-  else if (/发布|推出|上线|launch|introducing|release|update|更新|升级/i.test(text)) topic = '包含产品或功能更新';
-  if (topic) points.push(topic);
-  return `${points.slice(0, 3).join('；')}。`;
+  if (/ipo|融资|收购|上市|funding|s-1/i.test(text)) points.push('融资/上市动态');
+  else if (/模型|claude|gpt|gemini|deepseek|qwen|大模型|llm/i.test(text)) points.push('大模型进展');
+  else if (/agent|智能体/i.test(text)) points.push('Agent 方向');
+  else if (/研究|论文|research|science|科学/i.test(text)) points.push('前沿研究');
+  else if (/开源|open source|github/i.test(text)) points.push('开源项目');
+  return points.slice(0, 3).join(' · ');
 }
 
-function hotspotsHtml() {
-  const result = computeHotspots();
+function aiTakeawayBlockHtml(item) {
+  const key = itemKey(item);
+  if (!expandedAiMap.has(key)) return '';
+  const content = expandedAiMap.get(key);
+  return `
+    <div class="ai-takeaway-box">
+      <div class="ai-takeaway-label">✨ AI 一句话提炼</div>
+      <div>${escHtml(content)}</div>
+    </div>`;
+}
+
+function hotspotsHtml(filteredPool) {
+  if (feedMode !== 'curated') return '';
+  const result = computeHotspots(filteredPool);
   const rows = result.list.map((item, index) => {
     const time = item.publishedAt
       ? item.publishedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       : '时间未标注';
     const desc = item.desc || '暂无摘要';
+    const readClass = isRead(item) ? ' is-read' : '';
+    const key = itemKey(item);
+    const aiOpen = expandedAiMap.has(key);
     return `
-        <div class="hot-item" data-hot="${index}" role="link" tabindex="0">
-          <span class="hot-rank">${index + 1}</span>
-          <div class="hot-body">
-            <div class="hot-top">
-              <div class="hot-item-title">${escHtml(item.title)}</div>
-              <div class="hot-score">评分 ${item.score}</div>
-              ${favButtonHtml(item, index, 'h')}
-            </div>
-            <div class="hot-meta">来源：${escHtml(item.source)} · ${escHtml(time)}</div>
-            <div class="hot-desc">${escHtml(desc)}</div>
-            <div class="hot-reason">推荐原因：${escHtml(hotspotReason(item))}</div>
+      <div class="hot-item${readClass}" data-hot="${index}" role="link" tabindex="0">
+        <span class="hot-rank">${index + 1}</span>
+        <div class="hot-body">
+          <div class="hot-top">
+            <div class="hot-item-title">${escHtml(item.title)}</div>
+            <div class="hot-score">评分 ${item.score}</div>
+            ${favButtonHtml(item, index, 'h')}
           </div>
-        </div>`;
+          <div class="hot-meta">
+            <span>${escHtml(item.source)}</span>
+            <span>·</span>
+            <span>${escHtml(time)}</span>
+            ${isRead(item) ? '<span class="read-pill">已读</span>' : ''}
+          </div>
+          <div class="hot-desc">${escHtml(desc)}</div>
+          <div class="hot-reason">推荐：${escHtml(hotspotReason(item))}</div>
+          ${aiTakeawayBlockHtml(item)}
+          <div class="card-ops">
+            <div class="card-ops-left">
+              <button class="op-btn ai-op" type="button" data-action="ai-item" data-ref="h:${index}">${aiOpen ? '收起提炼' : '✨ AI 提炼'}</button>
+            </div>
+            <div class="card-ops-right">
+              <button class="op-btn" type="button" data-action="toggle-read" data-ref="h:${index}">${isRead(item) ? '标为未读' : '标为已读'}</button>
+              <button class="op-btn" type="button" data-action="copy-item" data-ref="h:${index}">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
   }).join('');
   return `
-      <section class="hot-panel">
-        <div class="hot-head">
-          <div class="hot-title">🔥 当日热点资讯</div>
-          <div class="hot-sub">评分 ≥ ${HOTSPOT_MIN_SCORE} 分入选 · ${result.isToday ? '今日' : '近期高分'} ${result.list.length} 条</div>
-        </div>
-        ${rows ? `<div class="hot-grid">${rows}</div>` : `<div class="hot-empty">暂无评分 ${HOTSPOT_MIN_SCORE} 分以上的资讯</div>`}
-      </section>`;
+    <section class="hot-panel">
+      <div class="hot-head">
+        <div class="hot-title">🔥 当日热点资讯</div>
+        <div class="hot-sub">评分 ≥ ${HOTSPOT_MIN_SCORE} 分入选 · ${result.isToday ? '今日' : '近期高分'} ${result.list.length} 条</div>
+      </div>
+      ${rows ? `<div class="hot-grid">${rows}</div>` : `<div class="hot-empty">当前筛选条件下暂无评分 ${HOTSPOT_MIN_SCORE} 分以上的资讯</div>`}
+    </section>`;
 }
 
 function cardRowHtml(item, index, prefix, isLast) {
@@ -549,44 +684,71 @@ function cardRowHtml(item, index, prefix, isLast) {
   const tags = item.tags.map((tag) => `<span class="card-tag">${escHtml(tag)}</span>`).join('');
   const score = item.score === null ? '-' : String(item.score);
   const high = item.score !== null && item.score >= 80;
+  const readClass = isRead(item) ? ' is-read' : '';
+  const key = itemKey(item);
+  const aiOpen = expandedAiMap.has(key);
+  const cleanReason = item.reason && !/^公开\s*RSS\s*抓取$/i.test(item.reason) ? item.reason : '';
+
   return `
-      <div class="tl-item">
-        <div class="tl-left">
-          <span class="tl-time">${escHtml(time)}</span>
-          <div class="tl-dot"></div>
-          ${isLast ? '' : '<div class="tl-line"></div>'}
+    <div class="tl-item">
+      <div class="tl-left">
+        <span class="tl-time">${escHtml(time)}</span>
+        <div class="tl-dot"></div>
+        ${isLast ? '' : '<div class="tl-line"></div>'}
+      </div>
+      <div class="tl-card${readClass}" data-index="${index}" role="link" tabindex="0">
+        ${favButtonHtml(item, index, prefix)}
+        <div class="card-source">
+          <span>${escHtml(item.source)}</span>
+          ${isRead(item) ? '<span class="read-pill">已读</span>' : ''}
         </div>
-        <div class="tl-card" data-index="${index}" role="link" tabindex="0">
-          ${favButtonHtml(item, index, prefix)}
-          <div class="card-source">${escHtml(item.source)}</div>
-          <div class="card-title">${escHtml(item.title)}</div>
-          <div class="card-desc">${escHtml(item.desc)}</div>
-          <div class="card-tags">${tags}</div>
-          <div class="card-footer">
+        <div class="card-title">${escHtml(item.title)}</div>
+        <div class="card-desc">${escHtml(item.desc)}</div>
+        ${tags ? `<div class="card-tags">${tags}</div>` : ''}
+        ${aiTakeawayBlockHtml(item)}
+        <div class="card-ops">
+          <div class="card-ops-left">
             <div class="card-score${high ? ' high' : ''}">${escHtml(score)}</div>
-            <div class="card-reason">${escHtml(item.reason)}</div>
+            ${cleanReason ? `<div class="card-reason-mini" title="${escHtml(cleanReason)}">${escHtml(cleanReason)}</div>` : ''}
+          </div>
+          <div class="card-ops-right">
+            <button class="op-btn ai-op" type="button" data-action="ai-item" data-ref="${prefix}:${index}">${aiOpen ? '收起提炼' : '✨ AI 提炼'}</button>
+            <button class="op-btn" type="button" data-action="toggle-read" data-ref="${prefix}:${index}">${isRead(item) ? '标为未读' : '标为已读'}</button>
+            <button class="op-btn" type="button" data-action="copy-item" data-ref="${prefix}:${index}">复制</button>
           </div>
         </div>
-      </div>`;
+      </div>
+    </div>`;
 }
 
-function renderList(items, options) {
-  const opts = options || {};
-  if (!items.length) {
-    renderState(opts.emptyTitle || '暂无资讯', opts.emptyDetail || '');
-    return;
+function applySearchAndSort(items) {
+  const q = searchQuery.trim().toLowerCase();
+  let list = items.filter((item) => {
+    if (activeFilter !== '全部' && !item.tags.includes(activeFilter)) return false;
+    if (q) {
+      const hay = `${item.title} ${item.desc} ${item.source} ${(item.tags || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (sortBy === 'score') {
+    list = [...list].sort((a, b) => {
+      const sa = a.score === null ? -1 : a.score;
+      const sb = b.score === null ? -1 : b.score;
+      if (sb !== sa) return sb - sa;
+      const bt = b.publishedAt ? b.publishedAt.getTime() : 0;
+      const at = a.publishedAt ? a.publishedAt.getTime() : 0;
+      return bt - at;
+    });
+  } else {
+    list = [...list].sort((a, b) => {
+      const bt = b.publishedAt ? b.publishedAt.getTime() : 0;
+      const at = a.publishedAt ? a.publishedAt.getTime() : 0;
+      return bt - at;
+    });
   }
-  const datePart = lastFetchedAt
-    ? lastFetchedAt.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) + ' · '
-    : '';
-  const timePart = lastFetchedAt
-    ? '数据获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · '
-    : '';
-  const parts = [];
-  if (opts.showHotspots) parts.push(hotspotsHtml());
-  parts.push(`<div class="date-label">${escHtml(datePart + timePart + (opts.label || '共 ' + items.length + ' 条'))}</div>`);
-  items.forEach((item, index) => parts.push(cardRowHtml(item, index, opts.favPrefix || 'n', index === items.length - 1)));
-  $('feed').innerHTML = parts.join('');
+  return list;
 }
 
 function dateKey(date) {
@@ -621,7 +783,9 @@ function dateGroup(items) {
 
   const days = Array.from(buckets, ([key, rows]) => ({
     key,
-    rows: rows.sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime()),
+    rows: sortBy === 'score'
+      ? rows.sort((a, b) => (b.score || -1) - (a.score || -1))
+      : rows.sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime()),
   })).reverse();
   const ordered = days.flatMap((day) => day.rows);
   const indexes = new Map(ordered.map((item, index) => [item, index]));
@@ -650,11 +814,23 @@ function toggleDate(key) {
   if (button) button.setAttribute('aria-expanded', String(expandedDates.has(key)));
 }
 
+function expandAllDates(expand) {
+  document.querySelectorAll('[data-action="toggle-date"]').forEach((btn) => {
+    const key = btn.dataset.date;
+    if (!key) return;
+    if (expand) expandedDates.add(key);
+    else expandedDates.delete(key);
+    const panel = document.getElementById(`day-panel-${key}`);
+    if (panel) panel.hidden = !expand;
+    btn.setAttribute('aria-expanded', String(expand));
+  });
+}
+
 function renderDateGroups(grouped) {
   const available = grouped.days.filter((day) => day.rows.length).map((day) => day.key);
   const hasVisibleDate = available.some((key) => expandedDates.has(key));
   if (!expandedDates.size || (available.length && !hasVisibleDate)) {
-    const defaultKey = available.includes(dateKey(new Date())) ? dateKey(new Date()) : available[available.length - 1];
+    const defaultKey = available.includes(dateKey(new Date())) ? dateKey(new Date()) : available[0];
     if (defaultKey) expandedDates.add(defaultKey);
   }
 
@@ -665,7 +841,7 @@ function renderDateGroups(grouped) {
     )).join('');
     const content = day.rows.length
       ? `<div class="day-items">${rows}</div>`
-      : '<div class="day-empty">当天暂无资讯</div>';
+      : '<div class="day-empty">当天暂无匹配资讯</div>';
     return `
       <section class="day-group">
         <button class="day-header" type="button" data-action="toggle-date" data-date="${day.key}" aria-expanded="${expanded}" aria-controls="day-panel-${day.key}">
@@ -679,33 +855,54 @@ function renderDateGroups(grouped) {
 }
 
 function renderNews() {
-  const filtered = activeFilter === '全部'
-    ? allNews.slice()
-    : allNews.filter((item) => item.tags.includes(activeFilter));
-  const grouped = dateGroup(filtered);
+  if (!allNews.length) {
+    renderState('尚未获取数据', '点击右上角「刷新」开始联网抓取。', [{ action: 'refresh', label: '立即刷新' }]);
+    return;
+  }
+
+  const baseFiltered = applySearchAndSort(allNews);
+  const feedPool = feedMode === 'curated'
+    ? baseFiltered.filter((item) => item.score !== null && item.score >= HOTSPOT_MIN_SCORE)
+    : baseFiltered;
+
+  const grouped = dateGroup(feedPool);
   visibleNews = grouped.days.flatMap((day) => day.rows.map(({ item }) => item));
+
+  if (!baseFiltered.length) {
+    renderState('没有匹配的 AI 动态', '请尝试切换分类标签或清空搜索关键词。', [{ action: 'clear-search', label: '清空搜索' }]);
+    return;
+  }
+
   const fetched = lastFetchedAt
-    ? '数据获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · '
+    ? '更新于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · '
     : '';
+  const modeLabel = feedMode === 'curated' ? `精选动态（评分 ≥ ${HOTSPOT_MIN_SCORE}）` : '全部动态';
+
   $('feed').innerHTML = [
-    hotspotsHtml(),
-    `<div class="date-label">${escHtml(fetched + '最近 7 天 · 共 ' + grouped.total + ' 条')}</div>`,
+    hotspotsHtml(baseFiltered),
+    `<div class="timeline-bar">
+      <div class="date-label">${escHtml(fetched + modeLabel + ' · 最近 7 天共 ' + grouped.total + ' 条')}</div>
+      <div class="timeline-actions">
+        <button class="mini-btn" type="button" data-action="expand-all-dates">全部展开</button>
+        <button class="mini-btn" type="button" data-action="collapse-all-dates">全部收起</button>
+      </div>
+    </div>`,
     renderDateGroups(grouped),
   ].join('');
 }
 
 function renderFavorites() {
-  visibleNews = favorites.slice();
-  renderList(visibleNews, {
-    showHotspots: false,
-    emptyTitle: '暂无收藏',
-    emptyDetail: '点击资讯卡片右上角的 ☆ 即可加入收藏；收藏仅保存在本机浏览器。',
-    label: '我的收藏 · 共 ' + visibleNews.length + ' 条',
-    favPrefix: 'n',
-  });
+  visibleNews = applySearchAndSort(favorites);
+  if (!visibleNews.length) {
+    renderState('暂无收藏', '点击任意资讯卡片右上角的 ☆ 即可加入收藏；收藏仅保存在本机浏览器。');
+    return;
+  }
+  const parts = [`<div class="timeline-bar"><div class="date-label">我的收藏 · 共 ${visibleNews.length} 条</div></div>`];
+  visibleNews.forEach((item, index) => parts.push(cardRowHtml(item, index, 'n', index === visibleNews.length - 1)));
+  $('feed').innerHTML = parts.join('');
 }
 
-// ---------- 重置监控 ----------
+// ---------- 重置监控（完整保留） ----------
 const RESET_PLATFORM_ORDER = ['codex', 'antigravity', 'claude', 'grok'];
 const RESET_PLATFORM_META = {
   codex: { name: 'Codex', owner: 'OpenAI 的 Tibo', handle: 'thsottiaux', display: 'Tibo' },
@@ -720,8 +917,8 @@ let resetSync = null;
 let resetLoading = false;
 let resetError = '';
 let resetPlatform = 'codex';
-let resetMonth = null; // 'YYYY-MM'
-let resetDay = null;   // 'YYYY-MM-DD'
+let resetMonth = null;
+let resetDay = null;
 const resetTweetCache = new Map();
 const resetOpenTweets = new Set();
 
@@ -763,12 +960,7 @@ function resetStats(platform) {
     for (let i = 0; i < sorted.length - 1; i += 1) total += sorted[i] - sorted[i + 1];
     gap = total / (sorted.length - 1) / (24 * 3600 * 1000);
   }
-  return {
-    resets: resets.length,
-    banked: banked.length,
-    gap,
-    lastReset,
-  };
+  return { resets: resets.length, banked: banked.length, gap, lastReset };
 }
 
 function resetTweetId(url) {
@@ -809,9 +1001,7 @@ function resetTweetCardHtml(event, key) {
 
 function resetLatestHtml(platform) {
   const rows = resetEventsFor(platform);
-  if (!rows.length) {
-    return '<div class="reset-card"><div class="reset-empty">暂无该平台的官方重置记录。</div></div>';
-  }
+  if (!rows.length) return '<div class="reset-card"><div class="reset-empty">暂无该平台的官方重置记录。</div></div>';
   const latest = rows[0];
   const upcoming = rows.find((e) => new Date(e.t).getTime() > Date.now());
   const meta = RESET_PLATFORM_META[platform];
@@ -838,9 +1028,7 @@ function resetLatestHtml(platform) {
 function resetStatsHtml(platform) {
   const stats = resetStats(platform);
   const gap = stats.gap === null ? '—' : `${stats.gap.toFixed(1)} 天`;
-  const last = stats.lastReset
-    ? `${new Date(stats.lastReset.t).getMonth() + 1}月${new Date(stats.lastReset.t).getDate()}日`
-    : '—';
+  const last = stats.lastReset ? `${new Date(stats.lastReset.t).getMonth() + 1}月${new Date(stats.lastReset.t).getDate()}日` : '—';
   const cells = [
     ['近 90 天额度重置', `${stats.resets} 次`],
     ['近 90 天重置卡', `${stats.banked} 次`],
@@ -864,7 +1052,7 @@ function resetCalendarHtml(platform) {
   const [year, month] = resetMonth.split('-').map(Number);
   const first = new Date(year, month - 1, 1);
   const daysInMonth = new Date(year, month, 0).getDate();
-  const lead = (first.getDay() + 6) % 7; // 周一为首列
+  const lead = (first.getDay() + 6) % 7;
   const todayKey = resetLocalDate(new Date().toISOString());
   const byDay = new Map();
   resetEventsFor(platform).forEach((e) => {
@@ -887,9 +1075,7 @@ function resetCalendarHtml(platform) {
     if (rows.some((e) => e.k === 'banked')) classes.push('is-banked');
     if (isToday) classes.push('is-today');
     if (isSelected) classes.push('is-selected');
-    const marks = rows.length
-      ? `<span class="reset-day-mark">${rows[0].k === 'banked' ? '重置卡' : '额度重置'}</span>`
-      : '';
+    const marks = rows.length ? `<span class="reset-day-mark">${rows[0].k === 'banked' ? '重置卡' : '额度重置'}</span>` : '';
     cells.push(`<button class="${classes.join(' ')}" type="button" data-action="select-reset-day" data-day="${key}" aria-label="${key}${rows.length ? ' 有重置记录' : ' 无记录'}"><span class="reset-day-num">${d}${isToday ? '<i class="reset-today-dot"></i>' : ''}</span>${marks}</button>`);
   }
   const trailing = (7 - (cells.length % 7)) % 7;
@@ -1027,7 +1213,7 @@ async function loadResets() {
     resetError = '加载重置记录失败：' + (error && error.message ? error.message : String(error));
   } finally {
     resetLoading = false;
-    if (currentView === 'resets') renderResets();
+    if (currentView === 'resets') renderCurrent();
   }
 }
 
@@ -1073,46 +1259,166 @@ async function toggleResetTweet(id, key) {
 }
 
 function renderCurrent() {
+  syncTopControls();
+  renderFilterBar();
   if (currentView === 'sources') renderSources();
   else if (currentView === 'favorites') renderFavorites();
   else if (currentView === 'resets') renderResets();
   else renderNews();
 }
 
-function setFilterBarVisible(visible) {
-  const bar = $('filter-bar');
-  if (bar) bar.hidden = !visible;
-}
-
 function syncNavHighlight(navLabel) {
   document.querySelectorAll('.nav-item[data-nav]').forEach((item) => {
     item.classList.toggle('active', item.dataset.nav === navLabel);
   });
-  $('page-title').textContent = navLabel;
+  $('page-title').textContent = navLabel === 'AI动态' ? 'AI 动态' : navLabel;
 }
 
 function resetToFeedView() {
   currentView = 'feed';
-  setFilterBarVisible(true);
-  syncNavHighlight('精选');
+  syncNavHighlight('AI动态');
+}
+
+function resolveRefItem(ref) {
+  const parts = String(ref || '').split(':');
+  const source = parts[0] === 'h' ? hotspots : visibleNews;
+  return source[Number(parts[1])] || null;
 }
 
 function openHotItem(index) {
   const item = hotspots[Number(index)];
   if (!item) return;
+  markRead(item, true);
+  renderCurrent();
   if (item.url) window.open(item.url, '_blank', 'noopener,noreferrer');
-  else window.alert('该资讯暂无原文链接。\n\n标题：' + item.title);
+  else showToast('该资讯暂无原文链接');
 }
 
 function openItem(index) {
   const item = visibleNews[Number(index)];
   if (!item) return;
-  if (item.url) {
-    window.open(item.url, '_blank', 'noopener,noreferrer');
+  markRead(item, true);
+  renderCurrent();
+  if (item.url) window.open(item.url, '_blank', 'noopener,noreferrer');
+  else showToast('该资讯暂无原文链接');
+}
+
+async function handleAiItem(ref) {
+  const item = resolveRefItem(ref);
+  if (!item) return;
+  const key = itemKey(item);
+  if (expandedAiMap.has(key)) {
+    expandedAiMap.delete(key);
+    renderCurrent();
+    return;
+  }
+
+  if (settingsReady()) {
+    expandedAiMap.set(key, '正在调用模型提炼核心结论...');
+    renderCurrent();
+    try {
+      const prompt = `请用 1 句简洁中文（50字以内）提炼下面这条 AI 资讯的核心价值与影响：\n标题：${item.title}\n摘要：${item.desc}\n来源：${item.source}`;
+      const text = await callModel(currentSettings(), prompt, 180);
+      expandedAiMap.set(key, text.trim());
+    } catch (err) {
+      expandedAiMap.set(key, `${item.desc || item.title}（模型调用失败，已展示本地摘要）`);
+    }
+    renderCurrent();
+    return;
+  }
+
+  const fallback = item.desc
+    ? `${item.desc}（提示：在左下角「API 设置」配置密钥后可启用大模型深度提炼）`
+    : `${item.title}（在左下角「API 设置」配置密钥后可启用大模型深度提炼）`;
+  expandedAiMap.set(key, fallback);
+  renderCurrent();
+}
+
+function openBriefModal() {
+  const result = computeHotspots(allNews);
+  const list = result.list.length ? result.list : allNews.slice(0, 5);
+  const contentEl = $('brief-content');
+  const subEl = $('brief-subtitle');
+  if (!list.length) {
+    contentEl.innerHTML = '<div class="source-empty">暂无可用于生成早报的资讯，请先点击刷新获取最新内容。</div>';
   } else {
-    window.alert('该资讯暂无原文链接。\n\n标题：' + item.title);
+    subEl.textContent = settingsReady()
+      ? `基于今日高分热点自动整理 · 可点击「用模型深度总结」调用 ${getProvider(currentSettings().provider).label}`
+      : '基于今日高分热点自动结构化整理 · 配置 API Key 后可启用大模型深度总结';
+    contentEl.innerHTML = list.map((item, idx) => `
+      <div class="brief-item">
+        <div class="brief-item-head">
+          <span>#${idx + 1} · ${escHtml(item.source)}</span>
+          <span>评分 ${item.score === null ? '-' : item.score}</span>
+        </div>
+        <div class="brief-item-title">${escHtml(item.title)}</div>
+        <div class="brief-item-desc">${escHtml(item.desc || hotspotReason(item))}</div>
+      </div>`).join('');
+  }
+  $('brief-modal').style.display = 'flex';
+}
+
+function closeBriefModal() {
+  $('brief-modal').style.display = 'none';
+}
+
+async function generateAiBrief() {
+  if (!settingsReady()) {
+    closeBriefModal();
+    openSettings('使用大模型深度总结早报前，请先配置 API Key');
+    return;
+  }
+  const result = computeHotspots(allNews);
+  const list = result.list.length ? result.list : allNews.slice(0, 5);
+  if (!list.length) return;
+
+  const btn = $('brief-ai-btn');
+  const contentEl = $('brief-content');
+  if (btn) btn.disabled = true;
+  contentEl.innerHTML = '<div class="reset-loading">正在调用大模型生成今日深度早报，请稍候…</div>';
+  try {
+    const context = list.map((it, i) => `${i + 1}. [${it.source}] ${it.title}：${it.desc}`).join('\n');
+    const prompt = `请根据以下今日 AI 热点，生成一份简洁清晰的「今日 AI 早报」（包含 1 句今日趋势总览 + 分条核心要点，总字数 300 字以内，不要使用 markdown 代码块）：\n${context}`;
+    const summary = await callModel(currentSettings(), prompt, 800);
+    contentEl.innerHTML = `<div class="brief-item"><div class="brief-item-desc" style="white-space:pre-wrap;">${escHtml(summary.trim())}</div></div>`;
+  } catch (err) {
+    contentEl.innerHTML = `<div class="reset-error">早报生成失败：${escHtml(err && err.message ? err.message : String(err))}</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
+
+function copyBriefText() {
+  const result = computeHotspots(allNews);
+  const list = result.list.length ? result.list : allNews.slice(0, 5);
+  const text = '【AI HOT 今日早报】\n' + list.map((it, i) => `${i + 1}. [${it.source}] ${it.title}\n   ${it.desc || ''}`).join('\n\n');
+  copyToClipboard(text, '已复制今日早报');
+}
+
+function copyToClipboard(text, msg) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(msg)).catch(() => fallbackCopy(text, msg));
+  } else {
+    fallbackCopy(text, msg);
+  }
+}
+
+function fallbackCopy(text, msg) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    showToast(msg);
+  } catch (_) {
+    showToast('复制失败，请手动复制');
+  }
+  document.body.removeChild(ta);
+}
+
+// ---------- 模型配置与抓取（完整保留） ----------
+let settings = { provider: 'deepseek', baseUrl: '', model: '', apiKey: '' };
 
 function getProvider(id) {
   return MODEL_PROVIDERS.find((item) => item.id === id)
@@ -1136,6 +1442,14 @@ function currentSettings() {
 function settingsReady() {
   const value = currentSettings();
   return Boolean(value.apiKey && value.baseUrl && value.model);
+}
+
+function syncApiDot() {
+  const dot = $('api-dot');
+  if (dot) {
+    dot.classList.toggle('ready', settingsReady());
+    dot.title = settingsReady() ? '已配置模型 API' : '未配置模型 API';
+  }
 }
 
 function buildPrompt(dateStr) {
@@ -1259,8 +1573,11 @@ async function loadPublicNews(options) {
   const keepSourcesView = Boolean(opts.keepView && (currentView === 'sources' || currentView === 'resets'));
   loading = true;
   const button = $('refresh-btn');
-  button.disabled = true;
-  button.classList.add('spinning');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('spinning');
+  }
+  setUpdateLabel('联网抓取中...');
   renderState('正在加载公开资讯...', '正在从内置官网与公开 RSS 源获取最新 AI 资讯');
 
   try {
@@ -1275,10 +1592,7 @@ async function loadPublicNews(options) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
       try {
-        const response = await fetch(feed.url, {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
+        const response = await fetch(feed.url, { cache: 'no-store', signal: controller.signal });
         let data = null;
         try { data = await response.json(); } catch (_) { /* use status only */ }
         if (!response.ok) {
@@ -1309,21 +1623,23 @@ async function loadPublicNews(options) {
     expandedDates.clear();
     visibleNews = allNews.slice();
     lastFetchedAt = new Date();
-    setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+    setUpdateLabel('更新于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
     if (currentView === 'resets') {
       renderResets();
     } else if (keepSourcesView) {
-      renderSources();
+      renderCurrent();
     } else {
       resetToFeedView();
-      renderNews();
+      renderCurrent();
     }
   } catch (error) {
     showError('公开资讯加载失败', error && error.message ? error.message : String(error), false);
   } finally {
     loading = false;
-    button.disabled = false;
-    button.classList.remove('spinning');
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('spinning');
+    }
   }
 }
 
@@ -1334,8 +1650,11 @@ async function loadNews() {
   loading = true;
   const value = currentSettings();
   const button = $('refresh-btn');
-  button.disabled = true;
-  button.classList.add('spinning');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('spinning');
+  }
+  setUpdateLabel('AI 生成中...');
   renderState('正在抓取最新 AI 资讯...', `正在通过 ${getProvider(value.provider).label} 获取资讯，请稍候`);
 
   try {
@@ -1348,8 +1667,8 @@ async function loadNews() {
     expandedDates.clear();
     resetToFeedView();
     lastFetchedAt = new Date();
-    setUpdateLabel('获取于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
-    renderNews();
+    setUpdateLabel('更新于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+    renderCurrent();
   } catch (error) {
     console.error('[ai-hot-news]', error);
     const message = error && error.message ? String(error.message) : String(error);
@@ -1364,16 +1683,15 @@ async function loadNews() {
     }
     showError(
       aborted ? '请求超时' : keyIssue ? 'API Key 无效' : '获取资讯失败',
-      aborted
-        ? `超过 ${MODEL_TIMEOUT_MS / 1000} 秒未响应，请检查网络后重试。`
-        : keyIssue
-          ? '已清除本机保存的 Key，请在设置中重新填写。'
-          : message,
+      aborted ? `超过 ${MODEL_TIMEOUT_MS / 1000} 秒未响应，请检查网络后重试。` : keyIssue ? '已清除本机保存的 Key，请在设置中重新填写。' : message,
       keyIssue
     );
   } finally {
-    button.disabled = false;
-    button.classList.remove('spinning');
+    loading = false;
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('spinning');
+    }
   }
 }
 
@@ -1392,11 +1710,13 @@ function loadSettings() {
     apiKey: raw && raw.apiKey ? raw.apiKey : '',
   };
   try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (_) { /* no-op */ }
+  syncApiDot();
 }
 
 function persistSettings() {
   settings = currentSettings();
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch (_) { /* no-op */ }
+  syncApiDot();
 }
 
 function fillSettingsForm() {
@@ -1438,10 +1758,10 @@ function readSettingsForm() {
 }
 
 function saveSettings() {
-  const draft = readSettingsForm();
-  settings = draft;
+  settings = readSettingsForm();
   persistSettings();
   closeSettings();
+  showToast('API 设置已保存');
   loadPublicNews();
 }
 
@@ -1455,24 +1775,10 @@ function requireApiKey() {
 
 function aiGenerate() {
   if (!requireApiKey()) return;
-  const draft = readSettingsForm();
-  settings = draft;
+  settings = readSettingsForm();
   persistSettings();
   closeSettings();
   loadNews();
-}
-
-function clearSettings() {
-  settings = { provider: 'deepseek', baseUrl: '', model: '', apiKey: '' };
-  try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* no-op */ }
-  try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (_) { /* no-op */ }
-  allNews = [];
-  visibleNews = [];
-  lastFetchedAt = null;
-  activeFilter = '全部';
-  syncFilterButtons();
-  closeSettings();
-  renderState('模型 API 已清除', '公开资讯仍会自动加载；如需 AI 生成，请点击右上角「API 设置」。', [{ action: 'open-settings', label: '打开 API 设置' }]);
 }
 
 async function testSettings() {
@@ -1501,71 +1807,50 @@ async function testSettings() {
   }
 }
 
-let settings = { provider: 'deepseek', baseUrl: '', model: '', apiKey: '' };
-
-function toggleSidebar() {
-  $('sidebar').classList.toggle('open');
+function toggleSidebar(forceOpen) {
+  const sidebar = $('sidebar');
+  const backdrop = $('sidebar-backdrop');
+  const open = typeof forceOpen === 'boolean' ? forceOpen : !sidebar.classList.contains('open');
+  sidebar.classList.toggle('open', open);
+  if (backdrop) backdrop.classList.toggle('open', open);
 }
 
 function handleNav(element) {
-  document.querySelectorAll('.nav-item').forEach((item) => item.classList.remove('active'));
-  element.classList.add('active');
-  $('page-title').textContent = element.dataset.nav;
-  $('sidebar').classList.remove('open');
-  if (element.dataset.nav !== '重置监控') setFilterBarVisible(true);
+  const targetNav = element.dataset.nav;
+  syncNavHighlight(targetNav);
+  toggleSidebar(false);
 
-  if (element.dataset.nav === '收藏') {
+  if (targetNav === '收藏') {
     currentView = 'favorites';
     activeFilter = '全部';
-    syncFilterButtons();
-    renderFavorites();
+    renderCurrent();
     return;
   }
 
-  if (element.dataset.nav === '信源') {
+  if (targetNav === '信源') {
     currentView = 'sources';
-    activeFilter = '全部';
-    syncFilterButtons();
-    renderSources();
+    activeSourceFilter = '全部';
+    renderCurrent();
     return;
   }
 
-  if (element.dataset.nav === '重置监控') {
+  if (targetNav === '重置监控') {
     currentView = 'resets';
-    activeFilter = '全部';
-    syncFilterButtons();
-    setFilterBarVisible(false);
     if (!resetEvents.length && !resetLoading) loadResets();
-    else renderResets();
-    return;
-  }
-
-  if (element.dataset.available === 'false') {
-    renderState(`「${element.dataset.nav}」尚未实现`, '当前版本提供资讯流、当日热点、收藏与标签筛选，其余入口为规划占位。');
+    else renderCurrent();
     return;
   }
 
   currentView = 'feed';
   activeFilter = '全部';
-  syncFilterButtons();
-  if (allNews.length) {
-    renderNews();
-  } else {
-    renderState('尚未获取数据', '点击右上角「刷新」开始联网抓取。', [{ action: 'refresh', label: '立即刷新' }]);
-  }
-}
-
-function setFilter(element) {
-  if (currentView !== 'feed' && currentView !== 'resets') resetToFeedView();
-  if (currentView === 'resets') { resetToFeedView(); }
-  activeFilter = element.dataset.filter;
-  syncFilterButtons();
-  if (allNews.length) renderNews();
+  renderCurrent();
 }
 
 document.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+
+  if (target.id === 'sidebar-backdrop') { toggleSidebar(false); return; }
 
   const favElement = target.closest('[data-fav]');
   if (favElement) {
@@ -1575,48 +1860,105 @@ document.addEventListener('click', (event) => {
     return;
   }
 
-  const hotElement = target.closest('[data-hot]');
-  if (hotElement) { openHotItem(Number(hotElement.dataset.hot)); return; }
-
   const actionElement = target.closest('[data-action]');
   if (actionElement) {
+    event.stopPropagation();
     switch (actionElement.dataset.action) {
-      case 'open-settings': openSettings(); return;
+      case 'open-settings': toggleSidebar(false); openSettings(); return;
       case 'close-settings': closeSettings(); return;
       case 'save-settings': saveSettings(); return;
       case 'ai-generate': aiGenerate(); return;
       case 'test-settings': testSettings(); return;
-      case 'clear-settings': clearSettings(); return;
+      case 'open-brief': openBriefModal(); return;
+      case 'close-brief': closeBriefModal(); return;
+      case 'copy-brief': copyBriefText(); return;
+      case 'generate-ai-brief': generateAiBrief(); return;
       case 'refresh': loadPublicNews(); return;
       case 'toggle-sidebar': toggleSidebar(); return;
+      case 'toggle-collapse': toggleSidebarCollapse(); return;
       case 'toggle-theme': toggleTheme(); return;
+      case 'set-feed-mode':
+        feedMode = actionElement.dataset.mode === 'all' ? 'all' : 'curated';
+        renderCurrent();
+        return;
+      case 'clear-search':
+        searchQuery = '';
+        if ($('search-input')) $('search-input').value = '';
+        if ($('search-clear')) $('search-clear').classList.remove('visible');
+        renderCurrent();
+        return;
+      case 'expand-all-dates': expandAllDates(true); return;
+      case 'collapse-all-dates': expandAllDates(false); return;
       case 'toggle-date': toggleDate(actionElement.dataset.date); return;
+      case 'ai-item': handleAiItem(actionElement.dataset.ref); return;
+      case 'toggle-read': {
+        const item = resolveRefItem(actionElement.dataset.ref);
+        if (item) {
+          markRead(item, !isRead(item));
+          renderCurrent();
+        }
+        return;
+      }
+      case 'copy-item': {
+        const item = resolveRefItem(actionElement.dataset.ref);
+        if (item) copyToClipboard(`${item.title} ${item.url || ''}`.trim(), '已复制标题与链接');
+        return;
+      }
       case 'toggle-source': toggleSource(actionElement.dataset.sourceId); return;
+      case 'remove-source': removeSource(actionElement.dataset.sourceId); return;
       case 'select-reset-platform': selectResetPlatform(actionElement.dataset.platform); return;
       case 'select-reset-day': selectResetDay(actionElement.dataset.day); return;
       case 'reset-month': shiftResetMonth(Number(actionElement.dataset.delta)); return;
       case 'toggle-tweet': toggleResetTweet(actionElement.dataset.tweetId, actionElement.dataset.tweetKey); return;
       case 'reload-resets': loadResets(); return;
-      case 'remove-source': removeSource(actionElement.dataset.sourceId); return;
       default: break;
     }
   }
 
   if (target.id === 'settings-modal') { closeSettings(); return; }
+  if (target.id === 'brief-modal') { closeBriefModal(); return; }
 
   const navElement = target.closest('[data-nav]');
   if (navElement) { handleNav(navElement); return; }
 
   const filterElement = target.closest('[data-filter]');
-  if (filterElement) { setFilter(filterElement); return; }
+  if (filterElement) {
+    activeFilter = filterElement.dataset.filter;
+    renderCurrent();
+    return;
+  }
+
+  const sourceFilterElement = target.closest('[data-source-filter]');
+  if (sourceFilterElement) {
+    activeSourceFilter = sourceFilterElement.dataset.sourceFilter;
+    renderCurrent();
+    return;
+  }
+
+  const hotElement = target.closest('[data-hot]');
+  if (hotElement) { openHotItem(Number(hotElement.dataset.hot)); return; }
 
   const cardElement = target.closest('[data-index]');
   if (cardElement) openItem(cardElement.dataset.index);
 });
 
+document.addEventListener('input', (event) => {
+  if (event.target && event.target.id === 'search-input') {
+    searchQuery = event.target.value;
+    const clearBtn = $('search-clear');
+    if (clearBtn) clearBtn.classList.toggle('visible', Boolean(searchQuery));
+    renderCurrent();
+  }
+});
+
 document.addEventListener('change', (event) => {
   if (event.target && event.target.id === 'provider-select') {
     applyProviderPreset(event.target.value);
+    return;
+  }
+  if (event.target && event.target.id === 'sort-select') {
+    sortBy = event.target.value === 'score' ? 'score' : 'time';
+    renderCurrent();
   }
 });
 
@@ -1629,13 +1971,15 @@ document.addEventListener('submit', (event) => {
 
 document.addEventListener('keydown', (event) => {
   const active = document.activeElement;
+  if (event.key === 'Escape') {
+    if ($('settings-modal').style.display === 'flex') closeSettings();
+    if ($('brief-modal').style.display === 'flex') closeBriefModal();
+    toggleSidebar(false);
+    return;
+  }
   if (!active) return;
   if ((active.id === 'api-key-input' || active.id === 'model-input' || active.id === 'base-url-input') && event.key === 'Enter') {
     saveSettings();
-    return;
-  }
-  if (event.key === 'Escape' && $('settings-modal').style.display === 'flex') {
-    closeSettings();
     return;
   }
   if ((event.key === 'Enter' || event.key === ' ') && active.matches('[data-index], [data-nav], [data-action], [data-hot]')) {
@@ -1646,13 +1990,16 @@ document.addEventListener('keydown', (event) => {
 
 document.addEventListener('DOMContentLoaded', () => {
   loadTheme();
-  updateClock();
-  setInterval(updateClock, 1000);
+  loadSidebarCollapsed();
   loadSettings();
   loadFavorites();
+  loadReadSet();
   loadCustomSources();
   updateFavCount();
   updateSourceCount();
   closeSettings();
+  closeBriefModal();
+  syncTopControls();
+  renderFilterBar();
   loadPublicNews();
 });
