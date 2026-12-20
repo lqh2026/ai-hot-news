@@ -18,7 +18,7 @@ const MODEL_PROVIDERS = [
 ];
 
 const PUBLIC_FEEDS = [
-  { id: 'anthropic', name: 'Anthropic News', official: true, note: 'https://www.anthropic.com/news · 每次刷新实时解析官方 Newsroom' },
+  { id: 'anthropic', name: 'Claude 官方', official: true, note: 'https://claude.com/changelog · 每次刷新实时解析官方更新日志，仅显示综合评分 ≥85 的条目' },
   { id: 'xinzhiyuan', name: '新智元公众号', official: true, note: '微信公众号 · 经公开 wechat2rss 源实时抓取' },
   { id: 'qbitai', name: '量子位' },
   { id: '36kr', name: '36氪快讯' },
@@ -448,7 +448,7 @@ function customSourceRows(query) {
 }
 
 function renderSources() {
-  const officialUrl = 'https://www.anthropic.com/news';
+  const officialUrl = 'https://claude.com/changelog';
   const query = searchQuery.trim().toLowerCase();
   const builtinHtml = builtinSourceRows(query);
   const customHtml = customSourceRows(query);
@@ -462,7 +462,7 @@ function renderSources() {
         </div>
         <button class="btn" type="button" data-action="refresh">刷新全部</button>
       </div>
-      <div class="source-note">Anthropic 官网当前未提供 RSS，内置信源会在每次打开页面或点击刷新时实时解析 <a href="${officialUrl}" target="_blank" rel="noopener noreferrer">官方 Newsroom</a>；自定义信源仅保存在本机浏览器。</div>
+      <div class="source-note">Claude 官方更新日志未提供 RSS，内置信源会在每次打开页面或点击刷新时实时解析 <a href="${officialUrl}" target="_blank" rel="noopener noreferrer">官方更新日志</a>，并只展示综合评分 ≥85 的条目；自定义信源仅保存在本机浏览器。</div>
       <div id="source-notice" class="source-notice" aria-live="polite">${escHtml(sourceNotice)}</div>
       <div class="source-list">${builtinHtml || '<div class="source-empty">当前筛选下无内置信源</div>'}</div>
     </section>
