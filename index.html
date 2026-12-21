@@ -361,7 +361,7 @@
   .hot-body { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
   .hot-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: start; }
   .hot-item-title { font-size: 14px; font-weight: 600; color: var(--text); line-height: 1.45; overflow-wrap: anywhere; }
-  .hot-score { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-dim); border: 1px solid var(--green-dark); border-radius: 6px; padding: 3px 7px; flex-shrink: 0; white-space: nowrap; }
+  .hot-score { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-dim); border: 1px solid var(--green-dark); border-radius: 6px; padding: 3px 7px; flex-shrink: 0; max-width: 60%; line-height: 1.4; }
   .hot-meta { font-size: 11px; color: var(--text3); margin-top: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .hot-desc {
     font-size: 12px; color: var(--text2); line-height: 1.55; margin-top: 7px;
@@ -475,6 +475,7 @@
     font-size: 11px; font-weight: 600; color: var(--text2); flex-shrink: 0;
   }
   .card-score.high { color: var(--green); background: var(--green-dim); border-color: var(--green-dark); }
+  .card-kw { font-size: 11px; color: var(--text2); background: var(--bg3); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
   .card-reason-mini {
     font-size: 11px; color: var(--text3);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

@@ -595,6 +595,36 @@ function favButtonHtml(item, index, prefix) {
   return `<button class="fav-btn${active ? ' active' : ''}" data-fav="${prefix}:${index}" type="button" aria-label="${active ? '取消收藏' : '加入收藏'}" title="${active ? '取消收藏' : '加入收藏'}">${active ? '★' : '☆'}</button>`;
 }
 
+function itemKeywords(item, limit = 3) {
+  const text = `${item.title || ''} ${item.desc || ''} ${(item.tags || []).join(' ')}`;
+  const rules = [
+    ['融资上市', /ipo|融资|收购|上市|funding|s-1/i],
+    ['大模型', /大模型|llm|large language model|模型/i],
+    ['Claude', /claude|opus|sonnet|haiku/i],
+    ['Gemini', /gemini/i],
+    ['GPT/OpenAI', /gpt|openai|chatgpt/i],
+    ['DeepSeek', /deepseek/i],
+    ['Qwen/千问', /qwen|千问|通义/i],
+    ['Agent', /agent|智能体/i],
+    ['MCP', /mcp/i],
+    ['编程', /coding|code|编程|开发者|程序员|software/i],
+    ['多模态', /multimodal|多模态|image|vision|图像|视觉/i],
+    ['研究', /research|paper|论文|研究|science|科学/i],
+    ['开源', /open source|开源|github/i],
+    ['产品更新', /launch|introducing|release|发布|上线|更新|推出|now available/i],
+    ['安全隐私', /security|safety|privacy|安全|隐私/i],
+    ['算力芯片', /算力|芯片|chip|gpu|nvidia|英伟达/i],
+    ['机器人', /robot|机器人/i],
+    ['搜索', /search|搜索/i],
+  ];
+  const hits = rules.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+  // 去重后取前 N 个；无匹配时用标签或「AI 资讯」兜底
+  const unique = [...new Set(hits)];
+  if (unique.length) return unique.slice(0, limit).join(' · ');
+  const fallback = (item.tags || []).filter(Boolean).slice(0, limit).join(' · ');
+  return fallback || 'AI 资讯';
+}
+
 function hotspotReason(item) {
   const points = [];
   if (item.score !== null) points.push(`评分 ${item.score}`);
@@ -644,7 +674,7 @@ function hotspotsHtml(filteredPool) {
         <div class="hot-body">
           <div class="hot-top">
             <div class="hot-item-title">${escHtml(item.title)}</div>
-            <div class="hot-score">评分 ${item.score}</div>
+            <div class="hot-score">评分 ${item.score} · ${escHtml(itemKeywords(item, 2))}</div>
             ${favButtonHtml(item, index, 'h')}
           </div>
           <div class="hot-meta">
@@ -654,7 +684,7 @@ function hotspotsHtml(filteredPool) {
             ${isRead(item) ? '<span class="read-pill">已读</span>' : ''}
           </div>
           <div class="hot-desc">${escHtml(desc)}</div>
-          <div class="hot-reason">推荐：${escHtml(hotspotReason(item))}</div>
+          <div class="hot-reason">推荐：${escHtml(itemKeywords(item, 3))}</div>
           ${aiTakeawayBlockHtml(item)}
           <div class="card-ops">
             <div class="card-ops-left">
@@ -710,6 +740,7 @@ function cardRowHtml(item, index, prefix, isLast) {
         <div class="card-ops">
           <div class="card-ops-left">
             <div class="card-score${high ? ' high' : ''}">${escHtml(score)}</div>
+            <div class="card-kw">${escHtml(itemKeywords(item, 3))}</div>
             ${cleanReason ? `<div class="card-reason-mini" title="${escHtml(cleanReason)}">${escHtml(cleanReason)}</div>` : ''}
           </div>
           <div class="card-ops-right">
