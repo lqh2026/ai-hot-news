@@ -627,14 +627,16 @@ function itemKeywords(item, limit = 3) {
 
 function itemRecommendation(item) {
   let text = String(item.desc || '').trim() || String(item.title || '').trim();
-  const lead = /^(?:36氪获悉|据[^，,。]{0,20}?(?:报道|消息|获悉|发布|印发)|近日|今天|昨日|\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2})[，,：:\s]*/;
-  for (let i = 0; i < 3; i++) text = text.replace(lead, '').trim();
   text = text.replace(/\s+/g, ' ');
   const first = text.match(/^[^。！？!?；;]+[。！？!?；;]?/);
   let sentence = first ? first[0].trim() : text;
+  const lead = /^(?:[^，,。]{0,16}?(?:获悉|报道|消息|讯|快讯)|据[^，,。]{0,20}?(?:报道|消息|获悉|发布|印发)|近日|今天|昨日|本周|上述|[，,：:\s]+)/;
+  for (let i = 0; i < 4; i++) sentence = sentence.replace(lead, '').trim();
+  sentence = sentence
+    .replace(/(?:\d{4}\s*年)?\d{1,2}\s*月\s*\d{1,2}\s*日(?:\s*\d{1,2}[:：]\d{2})?|(?:上午|下午|凌晨|晚间)?\d{1,2}[:：]\d{2}|今日|今天|昨日|近日|本周/g, '')
+    .replace(/^[，,：:\s]+|[，,：:\s]+$/g, '')
+    .trim();
   if (sentence.replace(/[，,。.\s]/g, '').length < 8) sentence = String(item.title || sentence).trim();
-  const max = 48;
-  if (sentence.length > max) sentence = sentence.slice(0, max).replace(/[，,、；;\s]+$/, '') + '…';
   return sentence.replace(/[。；;]+$/, '') || '值得关注的 AI 最新动态';
 }
 

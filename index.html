@@ -393,7 +393,7 @@
     justify-content: space-between;
     gap: 8px;
   }
-  .card-ops-left { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+  .card-ops-left { display: flex; align-items: flex-start; gap: 6px; flex: 1; min-width: 0; }
   .card-ops-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
   .op-btn {
     background: transparent;
@@ -482,10 +482,10 @@
   .card-score.high { color: var(--green); background: var(--green-dim); border-color: var(--green-dark); }
   .card-recommend {
     flex: 1; min-width: 0;
-    font-size: 11px; color: var(--text2);
+    font-size: 11px; color: var(--text2); line-height: 1.55;
     background: var(--bg3); border: 1px solid var(--border);
     border-radius: 6px; padding: 3px 8px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    white-space: normal; overflow-wrap: anywhere;
   }
   .card-recommend strong { font-size: 11px; font-weight: 700; color: var(--green); margin-right: 4px; }
 
