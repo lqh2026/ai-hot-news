@@ -625,6 +625,19 @@ function itemKeywords(item, limit = 3) {
   return fallback || 'AI 资讯';
 }
 
+function itemRecommendation(item) {
+  let text = String(item.desc || '').trim() || String(item.title || '').trim();
+  const lead = /^(?:36氪获悉|据[^，,。]{0,20}?(?:报道|消息|获悉|发布|印发)|近日|今天|昨日|\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2})[，,：:\s]*/;
+  for (let i = 0; i < 3; i++) text = text.replace(lead, '').trim();
+  text = text.replace(/\s+/g, ' ');
+  const first = text.match(/^[^。！？!?；;]+[。！？!?；;]?/);
+  let sentence = first ? first[0].trim() : text;
+  if (sentence.replace(/[，,。.\s]/g, '').length < 8) sentence = String(item.title || sentence).trim();
+  const max = 48;
+  if (sentence.length > max) sentence = sentence.slice(0, max).replace(/[，,、；;\s]+$/, '') + '…';
+  return sentence.replace(/[。；;]+$/, '') || '值得关注的 AI 最新动态';
+}
+
 function hotspotReason(item) {
   const points = [];
   if (item.score !== null) points.push(`评分 ${item.score}`);
@@ -674,7 +687,7 @@ function hotspotsHtml(filteredPool) {
         <div class="hot-body">
           <div class="hot-top">
             <div class="hot-item-title">${escHtml(item.title)}</div>
-            <div class="hot-score">评分 ${item.score} · ${escHtml(itemKeywords(item, 2))}</div>
+            <div class="hot-score"><span class="hot-score-num">评分 ${item.score}</span><span class="hot-score-kw">${escHtml(itemKeywords(item, 2))}</span></div>
             ${favButtonHtml(item, index, 'h')}
           </div>
           <div class="hot-meta">
@@ -684,7 +697,7 @@ function hotspotsHtml(filteredPool) {
             ${isRead(item) ? '<span class="read-pill">已读</span>' : ''}
           </div>
           <div class="hot-desc">${escHtml(desc)}</div>
-          <div class="hot-reason">推荐：${escHtml(itemKeywords(item, 3))}</div>
+          <div class="hot-reason"><strong>推荐：</strong>${escHtml(itemKeywords(item, 3))}</div>
           ${aiTakeawayBlockHtml(item)}
           <div class="card-ops">
             <div class="card-ops-left">
@@ -712,13 +725,11 @@ function cardRowHtml(item, index, prefix, isLast) {
   const time = item.publishedAt
     ? item.publishedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     : '--:--';
-  const tags = item.tags.map((tag) => `<span class="card-tag">${escHtml(tag)}</span>`).join('');
   const score = item.score === null ? '-' : String(item.score);
   const high = item.score !== null && item.score >= 80;
   const readClass = isRead(item) ? ' is-read' : '';
   const key = itemKey(item);
   const aiOpen = expandedAiMap.has(key);
-  const cleanReason = item.reason && !/^公开\s*RSS\s*抓取$/i.test(item.reason) ? item.reason : '';
 
   return `
     <div class="tl-item">
@@ -735,13 +746,11 @@ function cardRowHtml(item, index, prefix, isLast) {
         </div>
         <div class="card-title">${escHtml(item.title)}</div>
         <div class="card-desc">${escHtml(item.desc)}</div>
-        ${tags ? `<div class="card-tags">${tags}</div>` : ''}
         ${aiTakeawayBlockHtml(item)}
         <div class="card-ops">
           <div class="card-ops-left">
             <div class="card-score${high ? ' high' : ''}">${escHtml(score)}</div>
-            <div class="card-kw">${escHtml(itemKeywords(item, 3))}</div>
-            ${cleanReason ? `<div class="card-reason-mini" title="${escHtml(cleanReason)}">${escHtml(cleanReason)}</div>` : ''}
+            <div class="card-recommend"><strong>推荐理由：</strong>${escHtml(itemRecommendation(item))}</div>
           </div>
           <div class="card-ops-right">
             <button class="op-btn ai-op" type="button" data-action="ai-item" data-ref="${prefix}:${index}">${aiOpen ? '收起提炼' : '✨ AI 提炼'}</button>
