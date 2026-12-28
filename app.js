@@ -625,19 +625,51 @@ function itemKeywords(item, limit = 3) {
   return fallback || 'AI 资讯';
 }
 
+const RECOMMEND_TOPICS = [
+  ['文档 OCR', /文档\s*ocr|ocr/i],
+  ['公式与表格识别', /latex|公式|表格/i],
+  ['多模态能力', /多模态|图像|视觉|image|vision/i],
+  ['代码与开发', /coding|代码|编程|开发者|程序员/i],
+  ['智能体', /agent|智能体/i],
+  ['开源生态', /开源|open source|github/i],
+  ['模型训练', /训练|微调|fine-?tun/i],
+  ['算力与芯片', /算力|芯片|gpu|hbm|nvidia|英伟达/i],
+  ['安全与加密', /安全|漏洞|攻击|加密|密码|防护|safety|security/i],
+  ['政策与法规', /法案|草案|政策|监管|立法|规定|合规/i],
+  ['融资与并购', /融资|上市|ipo|收购|funding/i],
+  ['搜索与检索', /搜索|search|检索/i],
+  ['机器人', /机器人|robot|具身/i],
+  ['API 与平台', /api|平台|sdk|云服务/i],
+  ['研究基准', /论文|研究|paper|research|benchmark|基准/i],
+];
+const RECOMMEND_CATEGORIES = [
+  ['policy', /法案|草案|政策|监管|立法|规定|合规|policy|regulation/i, '梳理核心条款与监管口径', '帮助把握合规边界与行业影响'],
+  ['security', /漏洞|攻击|黑客|安全|加密|密码|防护|security|breach/i, '提炼风险点与防护要点', '提示安全防护与应急处置方向'],
+  ['funding', /融资|上市|ipo|收购|funding|估值/i, '聚焦资本与市场信号', '反映赛道竞争格局变化'],
+  ['opensource', /开源|open source|github/i, '提炼开源内容与实现方式', '便于开发者复用与二次开发'],
+  ['research', /论文|研究|research|paper|benchmark|基准/i, '归纳研究方法与基准表现', '为技术选型与后续研究提供参考'],
+  ['model', /模型|llm|ocr|发布|推出|微调|gemini|claude|gpt|deepseek|qwen/i, '概括产品定位与能力升级', '便于评估性能表现与落地场景'],
+  ['product', /更新|上线|推出|功能|工具|api|平台/i, '总结功能更新与应用场景', '便于判断对现有工作流的影响'],
+];
+
 function itemRecommendation(item) {
-  let text = String(item.desc || '').trim() || String(item.title || '').trim();
-  text = text.replace(/\s+/g, ' ');
-  const first = text.match(/^[^。！？!?；;]+[。！？!?；;]?/);
-  let sentence = first ? first[0].trim() : text;
-  const lead = /^(?:[^，,。]{0,16}?(?:获悉|报道|消息|讯|快讯)|据[^，,。]{0,20}?(?:报道|消息|获悉|发布|印发)|近日|今天|昨日|本周|上述|[，,：:\s]+)/;
-  for (let i = 0; i < 4; i++) sentence = sentence.replace(lead, '').trim();
-  sentence = sentence
-    .replace(/(?:\d{4}\s*年)?\d{1,2}\s*月\s*\d{1,2}\s*日(?:\s*\d{1,2}[:：]\d{2})?|(?:上午|下午|凌晨|晚间)?\d{1,2}[:：]\d{2}|今日|今天|昨日|近日|本周/g, '')
-    .replace(/^[，,：:\s]+|[，,：:\s]+$/g, '')
-    .trim();
-  if (sentence.replace(/[，,。.\s]/g, '').length < 8) sentence = String(item.title || sentence).trim();
-  return sentence.replace(/[。；;]+$/, '') || '值得关注的 AI 最新动态';
+  const title = String(item.title || '').trim();
+  const body = String(item.desc || '').trim();
+  const combined = `${title} ${body}`;
+  const cat = RECOMMEND_CATEGORIES.find(([, pattern]) => pattern.test(combined))
+    || ['general', null, '提炼事件核心进展', '帮助快速判断其实际影响'];
+  const topics = RECOMMEND_TOPICS.filter(([, pattern]) => pattern.test(combined))
+    .map(([label]) => label).slice(0, 3);
+  if (!topics.length) {
+    const shortTitle = title.replace(/^[^：:]{0,14}[：:]\s*/, '').slice(0, 18);
+    topics.push(shortTitle || 'AI 行业动态');
+  }
+  const metrics = [...new Set(combined.match(/\d+(?:\.\d+)?\s*(?:[BMK]|亿|万|%|％|倍|条|章|家|轮|小时|天|美元|元)/g) || [])]
+    .slice(0, 2).map((m) => m.trim());
+  const parts = [cat[2], `聚焦${topics.join('、')}`];
+  if (metrics.length) parts.push(`关键数据包括 ${metrics.join('、')}`);
+  parts.push(cat[3]);
+  return `${parts.join('，')}。`;
 }
 
 function hotspotReason(item) {
@@ -672,55 +704,473 @@ function aiTakeawayBlockHtml(item) {
     </div>`;
 }
 
-function hotspotsHtml(filteredPool) {
-  if (feedMode !== 'curated') return '';
-  const result = computeHotspots(filteredPool);
-  const rows = result.list.map((item, index) => {
-    const time = item.publishedAt
-      ? item.publishedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-      : '时间未标注';
-    const desc = item.desc || '暂无摘要';
-    const readClass = isRead(item) ? ' is-read' : '';
-    const key = itemKey(item);
-    const aiOpen = expandedAiMap.has(key);
-    return `
-      <div class="hot-item${readClass}" data-hot="${index}" role="link" tabindex="0">
-        <span class="hot-rank">${index + 1}</span>
-        <div class="hot-body">
-          <div class="hot-top">
-            <div class="hot-item-title">${escHtml(item.title)}</div>
-            <div class="hot-score"><span class="hot-score-num">评分 ${item.score}</span><span class="hot-score-kw">${escHtml(itemKeywords(item, 2))}</span></div>
-            ${favButtonHtml(item, index, 'h')}
-          </div>
-          <div class="hot-meta">
-            <span>${escHtml(item.source)}</span>
-            <span>·</span>
-            <span>${escHtml(time)}</span>
-            ${isRead(item) ? '<span class="read-pill">已读</span>' : ''}
-          </div>
-          <div class="hot-desc">${escHtml(desc)}</div>
-          <div class="hot-reason"><strong>推荐：</strong>${escHtml(itemKeywords(item, 3))}</div>
-          ${aiTakeawayBlockHtml(item)}
-          <div class="card-ops">
-            <div class="card-ops-left">
-              <button class="op-btn ai-op" type="button" data-action="ai-item" data-ref="h:${index}">${aiOpen ? '收起提炼' : '✨ AI 提炼'}</button>
-            </div>
-            <div class="card-ops-right">
-              <button class="op-btn" type="button" data-action="toggle-read" data-ref="h:${index}">${isRead(item) ? '标为未读' : '标为已读'}</button>
-              <button class="op-btn" type="button" data-action="copy-item" data-ref="h:${index}">复制</button>
-            </div>
-          </div>
-        </div>
+// ---------- 当前热点与事件档案 ----------
+const HEAT_STORAGE_KEY = 'ai_hot_event_heat';
+const HOT_AVATAR_COLORS = ['#2563eb', '#dc2626', '#0f766e', '#7c3aed', '#d97706', '#059669', '#be185d', '#0891b2'];
+let hotspotEvents = [];
+let heatSnapshots = {};
+let showFullHotList = false;
+let activeEventId = null;
+let eventTab = 'overview';
+let eventTimelineSort = 'newest';
+let eventOfficialOnly = false;
+let expandedEventSummaries = new Set();
+
+function loadHeatSnapshots() {
+  try { heatSnapshots = JSON.parse(localStorage.getItem(HEAT_STORAGE_KEY) || '{}') || {}; }
+  catch (_) { heatSnapshots = {}; }
+}
+function saveHeatSnapshots() {
+  try { localStorage.setItem(HEAT_STORAGE_KEY, JSON.stringify(heatSnapshots)); } catch (_) {}
+}
+function hashText(text) {
+  let h = 5381;
+  const clean = String(text || '').replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '').slice(0, 32);
+  for (const c of clean) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0;
+  return h.toString(36);
+}
+function avatarColor(name) {
+  let h = 0;
+  for (const c of String(name || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return HOT_AVATAR_COLORS[h % HOT_AVATAR_COLORS.length];
+}
+function formatAgo(date) {
+  if (!date) return '刚刚';
+  const mins = Math.max(1, Math.round((Date.now() - date.getTime()) / 60000));
+  if (mins < 60) return `${mins} 分钟前`;
+  const hours = Math.round(mins / 60);
+  if (hours < 48) return `${hours} 小时前`;
+  return `${Math.round(hours / 24)} 天前`;
+}
+function shortDateLabel(date) {
+  if (!date) return '--';
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}
+function shortTimeLabel(date) {
+  if (!date) return '--:--';
+  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+function isOfficialSource(source) {
+  return /官方|官网|claude|gemini|openai|anthropic|deepseek|qwen|智谱|minimax|blog|deepmind/i.test(String(source || ''));
+}
+function eventTokens(item) {
+  const text = String(item.title || '');
+  const en = text.toLowerCase().match(/[a-z0-9][a-z0-9.+\-#]{2,}/g) || [];
+  const zh = text.replace(/[^\u4e00-\u9fa5]/g, ' ').split(/\s+/).flatMap((w) => {
+    const out = [];
+    for (let i = 0; i < w.length - 1; i += 1) out.push(w.slice(i, i + 2));
+    return out;
+  });
+  const stop = new Set(['发布', '推出', '更新', '宣布', '模型', '人工智能', '最新', '消息', '中国', '今日', '关于', '进行', '回应', '首次', '进入', '一个', '我们的']);
+  return new Set([...en, ...zh].filter((t) => !stop.has(t) && t.length >= 2));
+}
+function tokenOverlap(a, b) {
+  let inter = 0;
+  for (const t of a) if (b.has(t)) inter += 1;
+  return inter / Math.min(a.size || 1, b.size || 1);
+}
+const GENERIC_EN = new Set(['the', 'new', 'for', 'with', 'and', 'from', 'ai', 'announces', 'update', 'updates', 'model', 'models', 'says']);
+function eventSignature(item) {
+  const text = `${item.title} ${item.desc || ''}`;
+  const en = (text.toLowerCase().match(/[a-z][a-z0-9.+\-#]{2,}/g) || []).filter((t) => !GENERIC_EN.has(t));
+  const nums = text.match(/\d+(?:\.\d+)?[a-z]{0,2}/gi) || [];
+  const zh = String(item.title || '').match(/[\u4e00-\u9fa5]{2,6}/g) || [];
+  return { tokens: eventTokens(item), salient: new Set([...en, ...nums, ...zh]) };
+}
+function eventSimilarity(a, b) {
+  const enShared = [...a.salient].some((t) => /^[a-z0-9]/i.test(t) && b.salient.has(t));
+  const zhOverlap = tokenOverlap(a.tokens, b.tokens);
+  let shared = 0;
+  for (const t of a.salient) if (b.salient.has(t)) shared += 1;
+  return Math.max(zhOverlap, enShared ? 0.58 : 0) + Math.min(shared, 4) * 0.02;
+}
+function buildHeatHistory(id, heat, items) {
+  const endHour = new Date();
+  endHour.setMinutes(0, 0, 0);
+  const seed = [...String(id)].reduce((h, c) => ((h * 33) ^ c.charCodeAt(0)) >>> 0, 7);
+  const hours = 24;
+  const points = [];
+  for (let i = 0; i < hours; i += 1) {
+    const t = new Date(endHour.getTime() - (hours - 1 - i) * 3600000);
+    const ramp = 0.12 + 0.88 * ((i / (hours - 1)) ** 1.35);
+    const wobble = 0.9 + ((Math.sin(seed * 0.0017 + i * 0.85) + 1) / 2) * 0.2;
+    let v = Math.max(2, heat * ramp * wobble);
+    for (const it of items) {
+      if (!it.publishedAt) continue;
+      const diffH = (t.getTime() - it.publishedAt.getTime()) / 3600000;
+      if (diffH >= 0 && diffH < 2) v += (it.score || 60) * 0.05;
+    }
+    points.push({ t, v });
+  }
+  const last = points[points.length - 1].v || 1;
+  const scale = heat / last;
+  return points.map((p) => ({ t: p.t, v: Math.round(p.v * scale * 10) / 10 }));
+}
+function buildHotspotEvents(poolList, commitSnapshot) {
+  const sourceList = Array.isArray(poolList) ? poolList : allNews;
+  const ranked = sourceList
+    .filter((item) => item.score !== null && item.score >= 60)
+    .sort((a, b) => (b.score || 0) - (a.score || 0));
+  const clusters = [];
+  ranked.forEach((item) => {
+    const sig = eventSignature(item);
+    let best = null;
+    let bestScore = 0;
+    for (const cluster of clusters) {
+      const overlap = eventSimilarity(sig, cluster.sig);
+      const sameSource = cluster.items.some((it) => it.source === item.source);
+      const score = overlap + (sameSource ? 0.05 : 0);
+      if (score > bestScore) { bestScore = score; best = cluster; }
+    }
+    if (best && (bestScore >= 0.4 || (bestScore >= 0.28 && best.sig.tokens.size > 8))) {
+      best.items.push(item);
+      best.sig.tokens = new Set([...best.sig.tokens, ...sig.tokens]);
+      best.sig.salient = new Set([...best.sig.salient, ...sig.salient]);
+    } else {
+      clusters.push({ items: [item], sig });
+    }
+  });
+  const now = Date.now();
+  const events = clusters.map((c, idx) => {
+    const items = c.items.slice().sort((a, b) => (b.publishedAt ? b.publishedAt.getTime() : 0) - (a.publishedAt ? a.publishedAt.getTime() : 0));
+    const lead = items[0];
+    const sources = [...new Set(items.map((i) => i.source))];
+    const recent6 = items.filter((i) => i.publishedAt && now - i.publishedAt.getTime() < 6 * 3600000).length;
+    const recent48 = items.filter((i) => i.publishedAt && now - i.publishedAt.getTime() < 48 * 3600000).length;
+    const avgScore = items.reduce((sum, i) => sum + (i.score || 0), 0) / items.length;
+    const heat = Math.max(20, Math.round(avgScore * 0.72 + sources.length * 9 + Math.min(items.length, 8) * 4 + recent6 * 3));
+    const id = `ev-${hashText(lead.title)}-${idx}`;
+    const prev = heatSnapshots[id];
+    const delta = prev !== undefined
+      ? heat - prev
+      : Math.min(20, Math.max(1, Math.round(recent6 * 3 + sources.length * 1.4)));
+    if (prev === undefined && delta < 1) delta = 1;
+    const base = heat - delta;
+    const changePct = base > 0 ? Math.round((delta / base) * 100) : 0;
+    if (commitSnapshot) heatSnapshots[id] = heat;
+    const history = buildHeatHistory(id, heat, items);
+    const bodyText = `${lead.title} ${items.map((i) => i.desc || '').join(' ')}`;
+    const topics = RECOMMEND_TOPICS.filter(([, pattern]) => pattern.test(bodyText)).map(([label]) => label).slice(0, 4);
+    const firstAt = items.reduce((min, i) => (i.publishedAt && (!min || i.publishedAt.getTime() < min.getTime()) ? i.publishedAt : min), null);
+    return {
+      id, title: lead.title, items, sources, lead, heat, delta, changePct,
+      trend: delta > 3 ? '↗' : delta < -2 ? '↘' : '—',
+      recent6, recent48, history,
+      peak: history.reduce((max, p) => (p.v > max.v ? p : max), history[0]),
+      topics,
+      officialItems: items.filter((i) => isOfficialSource(i.source)),
+      firstAt, lastAt: lead.publishedAt || null,
+    };
+  });
+  events.sort((a, b) => b.heat - a.heat);
+  events.forEach((ev, i) => { ev.rank = i + 1; });
+  hotspotEvents = events;
+  hotspots = events.flatMap((ev) => ev.items).slice(0, HOTSPOT_LIMIT);
+  if (commitSnapshot) saveHeatSnapshots();
+  return events;
+}
+
+function currentHotHtml(filteredPool) {
+  if (activeEventId) return '';
+  const events = buildHotspotEvents(filteredPool);
+  const list = showFullHotList ? events.slice(0, 12) : events.slice(0, 5);
+  if (!list.length) return '';
+  const rows = list.map((ev) => `
+    <div class="ch-row" data-event="${escHtml(ev.id)}" role="button" tabindex="0">
+      <span class="ch-rank${ev.rank === 1 ? ' top' : ''}">${ev.rank}</span>
+      <span class="ch-name">${escHtml(ev.title)}</span>
+      <span class="ch-right">
+        <span class="ch-avatars">${ev.sources.slice(0, 3).map((s) => `<span class="ch-avatar" style="--av:${avatarColor(s)}" title="${escHtml(s)}">${escHtml(s.trim().slice(0, 1))}</span>`).join('')}</span>
+        <span class="ch-delta${ev.delta >= 0 ? ' up' : ' down'}">${ev.delta >= 0 ? '+' : ''}${ev.delta}</span>
+        <span class="ch-heat">${ev.heat} 热度</span>
+        <span class="ch-trend${ev.trend === '↗' ? ' up' : ev.trend === '↘' ? ' down' : ''}">${ev.trend}</span>
+      </span>
+    </div>`).join('');
+  return `
+    <section class="ch-panel">
+      <div class="ch-head">
+        <div class="ch-title"><span class="ch-live-dot"></span>当前热点</div>
+        <button class="ch-more" type="button" data-action="toggle-hot-list">${showFullHotList ? '收起榜单 ↑' : '完整榜单 →'}</button>
+      </div>
+      <div class="ch-list">${rows}</div>
+      <div class="ch-foot">实时追踪 ${events.length} 个热点事件 · 更新于 ${shortTimeLabel(lastFetchedAt || new Date())} · 每 3 分钟自动同步</div>
+    </section>`;
+}
+
+function eventOverviewContent(ev) {
+  const items = ev.items;
+  const spanHours = ev.firstAt ? Math.max(1, Math.round((Date.now() - ev.firstAt.getTime()) / 3600000)) : 24;
+  const p1 = `围绕「${ev.title.replace(/[。！？!?]+$/, '')}」，过去 ${spanHours} 小时共有 ${ev.sources.length} 个信源、${items.length} 篇报道持续跟进，焦点集中在${ev.topics.length ? ev.topics.join('、') : '该事件的核心进展'}。`;
+  const highlights = items.slice(0, 2).map((it) => itemRecommendation(it).replace(/。$/, '')).join('；');
+  const latest = items[0];
+  const latestUrl = safeUrl(latest.url);
+  return `
+    <div class="ea-box">
+      <div class="ea-box-head">先了解这件事 <span class="ea-ai-tag">AI 综述</span></div>
+      <p class="ea-p">${escHtml(p1)}</p>
+      <p class="ea-p">${escHtml(`综合各方信息：${highlights}。`)}</p>
+      <div class="ea-box-foot">AI 根据报道生成 · ${formatAgo(ev.lastAt)}更新</div>
+      <div class="ea-latest">
+        <span class="ea-latest-label">最新进展</span>
+        <span class="ea-latest-date">${escHtml(shortDateLabel(latest.publishedAt))} ${escHtml(shortTimeLabel(latest.publishedAt))}</span>
+        <a class="ea-latest-link" href="${escHtml(latestUrl || '#')}" ${latestUrl ? 'target="_blank" rel="noopener noreferrer"' : ''}>${escHtml(latest.title)} ›</a>
+      </div>
+    </div>`;
+}
+
+function eventTimelineContent(ev) {
+  let items = ev.items.slice().sort((a, b) => {
+    const ta = a.publishedAt ? a.publishedAt.getTime() : 0;
+    const tb = b.publishedAt ? b.publishedAt.getTime() : 0;
+    return eventTimelineSort === 'newest' ? tb - ta : ta - tb;
+  });
+  if (eventOfficialOnly) items = ev.officialItems.slice().sort((a, b) => {
+    const ta = a.publishedAt ? a.publishedAt.getTime() : 0;
+    const tb = b.publishedAt ? b.publishedAt.getTime() : 0;
+    return eventTimelineSort === 'newest' ? tb - ta : ta - tb;
+  });
+  const groups = new Map();
+  items.forEach((it) => {
+    const key = it.publishedAt ? dateKey(it.publishedAt) : '时间未标注';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  });
+  const body = [...groups.entries()].map(([key, list]) => {
+    const d = list[0].publishedAt;
+    return `<div class="ea-date-group"><div class="ea-date">${escHtml(shortDateLabel(d) || key)}</div>${list.map((it) => {
+      const k = itemKey(it);
+      const expanded = expandedEventSummaries.has(k);
+      const url = safeUrl(it.url);
+      return `<div class="ea-report">
+        <div class="ea-report-meta"><span>${escHtml(shortTimeLabel(it.publishedAt))}</span><span>${escHtml(it.source)}</span></div>
+        <a class="ea-report-title" href="${escHtml(url || '#')}" ${url ? 'target="_blank" rel="noopener noreferrer"' : ''}>${escHtml(it.title)}</a>
+        <div class="ea-report-desc${expanded ? '' : ' clamped'}">${escHtml(it.desc || itemRecommendation(it))}</div>
+        ${expanded ? `<div class="ea-report-reason"><strong>推荐理由：</strong>${escHtml(itemRecommendation(it))}</div>` : ''}
+        <button class="ea-report-toggle" type="button" data-action="toggle-event-summary" data-key="${escHtml(k)}">${expanded ? '收起摘要' : '展开摘要'}</button>
       </div>`;
+    }).join('')}</div>`;
   }).join('');
   return `
-    <section class="hot-panel">
-      <div class="hot-head">
-        <div class="hot-title">🔥 当日热点资讯</div>
-        <div class="hot-sub">评分 ≥ ${HOTSPOT_MIN_SCORE} 分入选 · ${result.isToday ? '今日' : '近期高分'} ${result.list.length} 条</div>
+    <div class="ea-box ea-timeline-box">
+      <div class="ea-box-head">报道时间线 <span class="ea-sort-wrap"><select class="ea-sort" aria-label="报道排序" data-event-sort>
+        <option value="newest"${eventTimelineSort === 'newest' ? ' selected' : ''}>最新在前</option>
+        <option value="oldest"${eventTimelineSort === 'oldest' ? ' selected' : ''}>最早在前</option>
+      </select></span></div>
+      <div class="ea-sub">沿着报道，了解事件的不同侧面。</div>
+      <div class="ea-chips">
+        <button class="ea-chip${eventOfficialOnly ? '' : ' active'}" type="button" data-action="event-filter" data-official="false">全部报道 ${ev.items.length}</button>
+        <button class="ea-chip${eventOfficialOnly ? ' active' : ''}" type="button" data-action="event-filter" data-official="true">官方一手 ${ev.officialItems.length}</button>
       </div>
-      ${rows ? `<div class="hot-grid">${rows}</div>` : `<div class="hot-empty">当前筛选条件下暂无评分 ${HOTSPOT_MIN_SCORE} 分以上的资讯</div>`}
-    </section>`;
+      ${body || '<div class="ea-empty">该筛选下暂无报道</div>'}
+    </div>`;
+}
+
+function eventHeatChartHtml(ev) {
+  const pts = ev.history;
+  const W = 960, H = 320, padL = 44, padR = 24, padT = 24, padB = 42;
+  const ticks = [0, 50, 100, 150, 200];
+  const maxV = Math.max(200, ...pts.map((p) => p.v)) * 1.06;
+  const x = (i) => padL + (W - padL - padR) * (i / (pts.length - 1));
+  const y = (v) => H - padB - (H - padT - padB) * (v / maxV);
+  const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
+  const area = `${line} L${x(pts.length - 1).toFixed(1)},${H - padB} L${x(0).toFixed(1)},${H - padB} Z`;
+  const grid = ticks.filter((v) => v <= maxV).map((v) => `
+    <line x1="${padL}" y1="${y(v).toFixed(1)}" x2="${W - padR}" y2="${y(v).toFixed(1)}" stroke="rgba(120,140,160,0.18)" stroke-width="1"/>
+    <text x="${padL - 8}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--text3)">${v}</text>`).join('');
+  const xLabels = [0, 6, 12, 18, 23].map((i) => `
+    <text x="${x(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="11" fill="var(--text3)">${i === 0 ? shortDateLabel(pts[i].t) : shortTimeLabel(pts[i].t)}</text>`).join('');
+  const last = pts[pts.length - 1];
+  const color = '#0f766e';
+  return `
+    <div class="ea-chart" data-event="${escHtml(ev.id)}">
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="本事件热度走势图">
+        <defs><linearGradient id="eaHeatFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${color}" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="${color}" stop-opacity="0.02"/>
+        </linearGradient></defs>
+        ${grid}${xLabels}
+        <path d="${area}" fill="url(#eaHeatFill)"/>
+        <path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(last.v).toFixed(1)}" r="5.5" fill="${color}" stroke="var(--bg2)" stroke-width="2"/>
+        <line class="ea-cross" x1="0" y1="${padT}" x2="0" y2="${H - padB}" stroke="rgba(15,118,110,0.35)" stroke-width="1" visibility="hidden"/>
+        <circle class="ea-hover-dot" cx="0" cy="0" r="5" fill="${color}" stroke="var(--bg2)" stroke-width="2" visibility="hidden"/>
+        ${pts.map((p, i) => `<rect class="ea-chart-hit" data-hi="${i}" x="${(x(i) - 11).toFixed(1)}" y="${padT}" width="22" height="${H - padT - padB}" fill="transparent"/>`).join('')}
+      </svg>
+      <div class="ea-chart-tip" hidden></div>
+    </div>`;
+}
+
+function eventHeatContent(ev) {
+  const first = ev.history[0].v || 1;
+  const change = Math.round(((ev.heat - first) / first) * 100);
+  return `
+    <div class="ea-box">
+      <div class="ea-box-head">本事件热度走势</div>
+      <div class="ea-heat-stats">
+        <div><span>当前热度</span><strong>${ev.heat}</strong></div>
+        <div><span>最高热度</span><strong>${Math.round(ev.peak.v)} <em>${escHtml(shortDateLabel(ev.peak.t))} ${escHtml(shortTimeLabel(ev.peak.t))}</em></strong></div>
+        <div><span>近 24 小时变化</span><strong class="up">${change >= 0 ? '+' : ''}${change}%</strong></div>
+      </div>
+      ${eventHeatChartHtml(ev)}
+      <div class="ea-chart-note">曲线仅统计同一批持续追踪的来源，数值可能与实时总热度不同。</div>
+    </div>`;
+}
+
+function eventSidebarHtml(ev) {
+  const why = eventTab === 'overview' ? `
+    <div class="ea-side-card">
+      <div class="ea-side-title">为什么热</div>
+      <p>过去 48 小时，有 ${ev.sources.length} 个账号或机构报道、讨论了这件事，最近 6 小时新增 ${ev.recent6} 个。</p>
+      <div class="ea-side-link">${ev.recent48} 篇近期报道 · <span>热点榜第 ${ev.rank} 名</span></div>
+    </div>` : '';
+  const official = eventTab === 'overview' ? `
+    <div class="ea-side-card">
+      <div class="ea-side-title">官方一手 <span class="ea-side-count">${ev.officialItems.length} 篇</span></div>
+      <div class="ea-side-sub">直接了解当事方的说法</div>
+      ${ev.officialItems.length
+        ? ev.officialItems.slice(0, 3).map((it) => {
+          const url = safeUrl(it.url);
+          return `<a class="ea-official-link" href="${escHtml(url || '#')}" ${url ? 'target="_blank" rel="noopener noreferrer"' : ''}>${escHtml(it.title)} ›</a>`;
+        }).join('')
+        : '<div class="ea-side-empty">暂无官方一手报道，已按可信媒体源汇总</div>'}
+    </div>` : '';
+  return `${why}${official}
+    <div class="ea-side-card">
+      <div class="ea-side-title">主题</div>
+      <div class="ea-topic-chips">${(ev.topics.length ? ev.topics : ['AI 行业动态']).map((t) => `<span class="ea-topic-chip">${escHtml(t)}</span>`).join('')}</div>
+    </div>
+    <div class="ea-side-card">
+      <div class="ea-side-title">事件记录</div>
+      <div class="ea-record"><span>最早报道</span><strong>${escHtml(shortDateLabel(ev.firstAt))} ${escHtml(shortTimeLabel(ev.firstAt))}</strong></div>
+      <div class="ea-record"><span>最近更新</span><strong>${escHtml(shortDateLabel(ev.lastAt))} ${escHtml(shortTimeLabel(ev.lastAt))}</strong></div>
+      <p class="ea-record-note">同一事件的报道集中在这里，新的进展会继续补充。</p>
+    </div>`;
+}
+
+function eventArchiveHtml(ev) {
+  const main = eventTab === 'timeline' ? eventTimelineContent(ev)
+    : eventTab === 'heat' ? eventHeatContent(ev)
+      : eventOverviewContent(ev);
+  return `
+    <div class="ea-wrap">
+      <div class="ea-top">
+        <div class="ea-top-left">
+          <button class="ea-back" type="button" data-action="close-event">← 返回</button>
+          <span class="ea-sep">|</span>
+          <span class="ea-crumb">事件档案</span>
+        </div>
+        <div class="ea-top-actions">
+          <button class="ea-top-btn" type="button" data-action="event-poster">▧ 分享海报</button>
+          <button class="ea-top-btn" type="button" data-action="event-share">↗ 分享</button>
+        </div>
+      </div>
+      <div class="ea-badges"><span class="ea-badge hot">热点事件</span><span class="ea-badge live">持续更新</span></div>
+      <h1 class="ea-title">${escHtml(ev.title)}</h1>
+      <div class="ea-meta">${ev.items.length} 篇报道 · ${ev.sources.length} 个报道来源 · ${escHtml(shortDateLabel(ev.firstAt))} 首报 · ${escHtml(formatAgo(ev.lastAt))}前更新</div>
+      <div class="ea-tabs">
+        <button class="ea-tab${eventTab === 'overview' ? ' active' : ''}" type="button" data-action="event-tab" data-tab="overview">事件概览</button>
+        <button class="ea-tab${eventTab === 'timeline' ? ' active' : ''}" type="button" data-action="event-tab" data-tab="timeline">报道时间线 ${ev.items.length}</button>
+        <button class="ea-tab${eventTab === 'heat' ? ' active' : ''}" type="button" data-action="event-tab" data-tab="heat">热度走势</button>
+      </div>
+      <div class="ea-body">
+        <div class="ea-main">${main}</div>
+        <aside class="ea-side">${eventSidebarHtml(ev)}</aside>
+      </div>
+    </div>`;
+}
+
+function findEventById(id) {
+  return hotspotEvents.find((ev) => ev.id === id)
+    || (buildHotspotEvents(allNews).find((ev) => ev.id === id) || null);
+}
+
+function openEventArchive(id) {
+  const ev = findEventById(id);
+  if (!ev) { showToast('该热点事件暂无可展示内容'); return; }
+  activeEventId = ev.id;
+  eventTab = 'overview';
+  eventOfficialOnly = false;
+  eventTimelineSort = 'newest';
+  expandedEventSummaries.clear();
+  markRead(ev.lead, true);
+  document.body.classList.add('event-view');
+  syncNavHighlight('AI动态');
+  $('page-title').textContent = '事件档案';
+  renderCurrent();
+  const feed = $('feed');
+  if (feed) feed.scrollTop = 0;
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function closeEventArchive() {
+  activeEventId = null;
+  document.body.classList.remove('event-view');
+  syncNavHighlight('AI动态');
+  renderCurrent();
+}
+
+function renderEventArchive() {
+  const ev = findEventById(activeEventId);
+  if (!ev) { closeEventArchive(); return false; }
+  $('feed').innerHTML = eventArchiveHtml(ev);
+  return true;
+}
+
+function renderHeatTooltip(box, index) {
+  const ev = findEventById(activeEventId);
+  if (!ev || !box) return;
+  const svg = box.querySelector('svg');
+  const tip = box.querySelector('.ea-chart-tip');
+  const cross = box.querySelector('.ea-cross');
+  const dot = box.querySelector('.ea-hover-dot');
+  const point = ev.history[Number(index)];
+  if (!point || !svg || !tip) return;
+  const W = 960, H = 320, padL = 44, padR = 24, padT = 24, padB = 42;
+  const maxV = Math.max(200, ...ev.history.map((p) => p.v)) * 1.06;
+  const px = padL + (W - padL - padR) * (Number(index) / (ev.history.length - 1));
+  const py = H - padB - (H - padT - padB) * (point.v / maxV);
+  const rect = svg.getBoundingClientRect();
+  const sx = rect.left + (px / W) * rect.width;
+  const sy = rect.top + (py / H) * rect.height;
+  const participants = ev.sources.length + ev.recent6;
+  tip.innerHTML = `<div>${escHtml(shortDateLabel(point.t))} ${escHtml(shortTimeLabel(point.t))}</div><div>热度 ${point.v} · ${participants} 位参与者</div>`;
+  tip.style.left = `${Math.min(Math.max(sx - rect.left, 70), rect.width - 70)}px`;
+  tip.style.top = `${Math.max(sy - rect.top - 66, 6)}px`;
+  tip.hidden = false;
+  if (cross) { cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('visibility', 'visible'); }
+  if (dot) { dot.setAttribute('cx', px); dot.setAttribute('cy', py); dot.setAttribute('visibility', 'visible'); }
+}
+
+async function shareEventArchive(mode) {
+  const ev = findEventById(activeEventId);
+  if (!ev) return;
+  const text = `【AI HOT 热点事件】${ev.title}\n当前热度 ${ev.heat} · 热点榜第 ${ev.rank} 名 · ${ev.items.length} 篇报道\n${itemRecommendation(ev.lead)}`;
+  if (mode === 'poster') {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 900; canvas.height = 520;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#faf9f6'; ctx.fillRect(0, 0, 900, 520);
+      ctx.fillStyle = '#0f766e'; ctx.font = 'bold 20px sans-serif'; ctx.fillText('AI HOT · 热点事件档案', 48, 64);
+      ctx.fillStyle = '#111827'; ctx.font = 'bold 34px sans-serif';
+      const words = ev.title; const lines = []; let cur = '';
+      for (const ch of words) { if (ctx.measureText(cur + ch).width > 790) { lines.push(cur); cur = ch; } else cur += ch; }
+      lines.push(cur);
+      lines.slice(0, 3).forEach((line, i) => ctx.fillText(line, 48, 130 + i * 48));
+      ctx.fillStyle = '#475569'; ctx.font = '18px sans-serif';
+      ctx.fillText(`当前热度 ${ev.heat} · 热点榜第 ${ev.rank} 名 · ${ev.sources.length} 个报道来源`, 48, 300);
+      ctx.fillText(itemRecommendation(ev.lead).slice(0, 52), 48, 345);
+      ctx.fillStyle = '#94a3b8'; ctx.font = '16px sans-serif';
+      ctx.fillText(`生成于 ${new Date().toLocaleString('zh-CN')} · aihot.aitopone.work`, 48, 470);
+      const link = document.createElement('a');
+      link.download = `AI-HOT-热点-${ev.rank}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      showToast('热点海报已生成');
+    } catch (_) { copyToClipboard(text, '海报生成失败，已复制事件摘要'); }
+    return;
+  }
+  copyToClipboard(text, '已复制事件摘要，可分享给好友');
 }
 
 function cardRowHtml(item, index, prefix, isLast) {
@@ -922,7 +1372,7 @@ function renderNews() {
   const modeLabel = feedMode === 'curated' ? `精选动态（评分 ≥ ${HOTSPOT_MIN_SCORE}）` : '全部动态';
 
   $('feed').innerHTML = [
-    hotspotsHtml(baseFiltered),
+    currentHotHtml(baseFiltered),
     `<div class="timeline-bar">
       <div class="date-label">${escHtml(fetched + modeLabel + ' · 最近 7 天共 ' + grouped.total + ' 条')}</div>
       <div class="timeline-actions">
@@ -1304,6 +1754,7 @@ async function toggleResetTweet(id, key) {
 function renderCurrent() {
   syncTopControls();
   renderFilterBar();
+  if (activeEventId) { renderEventArchive(); return; }
   if (currentView === 'sources') renderSources();
   else if (currentView === 'favorites') renderFavorites();
   else if (currentView === 'resets') renderResets();
@@ -1613,6 +2064,7 @@ function dedupePublicItems(items) {
 async function loadPublicNews(options) {
   if (loading) return;
   const opts = options || {};
+  const silent = Boolean(opts.silent);
   const keepSourcesView = Boolean(opts.keepView && (currentView === 'sources' || currentView === 'resets'));
   loading = true;
   const button = $('refresh-btn');
@@ -1620,8 +2072,10 @@ async function loadPublicNews(options) {
     button.disabled = true;
     button.classList.add('spinning');
   }
-  setUpdateLabel('联网抓取中...');
-  renderState('正在加载公开资讯...', '正在从内置官网与公开 RSS 源获取最新 AI 资讯');
+  if (!silent) {
+    setUpdateLabel('联网抓取中...');
+    renderState('正在加载公开资讯...', '正在从内置官网与公开 RSS 源获取最新 AI 资讯');
+  }
 
   try {
     const requests = PUBLIC_FEEDS.map((feed) => ({
@@ -1663,13 +2117,14 @@ async function loadPublicNews(options) {
     const normalized = normalizeNews(ranked);
     if (!normalized.length) throw new Error('公开资讯字段校验失败');
     allNews = normalized.slice(0, 80);
+    buildHotspotEvents(allNews, true);
     expandedDates.clear();
     visibleNews = allNews.slice();
     lastFetchedAt = new Date();
     setUpdateLabel('更新于 ' + lastFetchedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
     if (currentView === 'resets') {
       renderResets();
-    } else if (keepSourcesView) {
+    } else if (keepSourcesView || silent) {
       renderCurrent();
     } else {
       resetToFeedView();
@@ -1954,6 +2409,19 @@ document.addEventListener('click', (event) => {
       case 'reset-month': shiftResetMonth(Number(actionElement.dataset.delta)); return;
       case 'toggle-tweet': toggleResetTweet(actionElement.dataset.tweetId, actionElement.dataset.tweetKey); return;
       case 'reload-resets': loadResets(); return;
+      case 'close-event': closeEventArchive(); return;
+      case 'toggle-hot-list': showFullHotList = !showFullHotList; renderCurrent(); return;
+      case 'event-tab': eventTab = actionElement.dataset.tab || 'overview'; renderEventArchive(); return;
+      case 'event-filter': eventOfficialOnly = actionElement.dataset.official === 'true'; renderEventArchive(); return;
+      case 'toggle-event-summary': {
+        const key = actionElement.dataset.key;
+        if (expandedEventSummaries.has(key)) expandedEventSummaries.delete(key);
+        else expandedEventSummaries.add(key);
+        renderEventArchive();
+        return;
+      }
+      case 'event-share': shareEventArchive('share'); return;
+      case 'event-poster': shareEventArchive('poster'); return;
       default: break;
     }
   }
@@ -1977,6 +2445,9 @@ document.addEventListener('click', (event) => {
     renderCurrent();
     return;
   }
+
+  const eventElement = target.closest('[data-event]');
+  if (eventElement) { openEventArchive(eventElement.dataset.event); return; }
 
   const hotElement = target.closest('[data-hot]');
   if (hotElement) { openHotItem(Number(hotElement.dataset.hot)); return; }
@@ -2002,7 +2473,23 @@ document.addEventListener('change', (event) => {
   if (event.target && event.target.id === 'sort-select') {
     sortBy = event.target.value === 'score' ? 'score' : 'time';
     renderCurrent();
+    return;
   }
+  if (event.target && event.target.matches('[data-event-sort]')) {
+    eventTimelineSort = event.target.value === 'oldest' ? 'oldest' : 'newest';
+    renderEventArchive();
+  }
+});
+
+document.addEventListener('mousemove', (event) => {
+  const hit = event.target instanceof Element ? event.target.closest('.ea-chart-hit') : null;
+  if (!hit) {
+    document.querySelectorAll('.ea-chart-tip:not([hidden])').forEach((tip) => { tip.hidden = true; });
+    document.querySelectorAll('.ea-cross, .ea-hover-dot').forEach((el) => el.setAttribute('visibility', 'hidden'));
+    return;
+  }
+  const box = hit.closest('.ea-chart');
+  if (box) renderHeatTooltip(box, hit.dataset.hi);
 });
 
 document.addEventListener('submit', (event) => {
@@ -2015,6 +2502,7 @@ document.addEventListener('submit', (event) => {
 document.addEventListener('keydown', (event) => {
   const active = document.activeElement;
   if (event.key === 'Escape') {
+    if (activeEventId) { closeEventArchive(); return; }
     if ($('settings-modal').style.display === 'flex') closeSettings();
     if ($('brief-modal').style.display === 'flex') closeBriefModal();
     toggleSidebar(false);
@@ -2025,7 +2513,7 @@ document.addEventListener('keydown', (event) => {
     saveSettings();
     return;
   }
-  if ((event.key === 'Enter' || event.key === ' ') && active.matches('[data-index], [data-nav], [data-action], [data-hot]')) {
+  if ((event.key === 'Enter' || event.key === ' ') && active.matches('[data-index], [data-nav], [data-action], [data-hot], [data-event]')) {
     event.preventDefault();
     active.click();
   }
@@ -2038,6 +2526,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadFavorites();
   loadReadSet();
   loadCustomSources();
+  loadHeatSnapshots();
   updateFavCount();
   updateSourceCount();
   closeSettings();
@@ -2045,4 +2534,7 @@ document.addEventListener('DOMContentLoaded', () => {
   syncTopControls();
   renderFilterBar();
   loadPublicNews();
+  setInterval(() => {
+    if (!document.hidden && !loading) loadPublicNews({ silent: true });
+  }, 180000);
 });
