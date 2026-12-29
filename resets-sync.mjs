@@ -5,9 +5,11 @@ export const RESET_SYNC_TTL_MS = 15 * 60 * 1000;
 export const RESET_SYNC_CACHE_KEY = 'https://ai-hot-news.internal/api/resets-sync-v1';
 export const RESET_SOURCES = [
   { id: 'codex', kind: 'codex', url: 'https://bytefwd.com/codex-reset-tracker/' },
+  { id: 'codex-aihot', kind: 'codex-aihot', url: 'https://aihot.news/codex-reset' },
   { id: 'claude', kind: 'claude', url: 'https://bytefwd.com/claude-resets/' },
   { id: 'antigravity', kind: 'gemini', url: 'https://bytefwd.com/gemini-resets/' },
   { id: 'grok', kind: 'grok', url: 'https://bytefwd.com/grok-resets/' },
+  { id: 'minimax', kind: 'minimax', url: 'https://aihot.news/minimax-reset' },
 ];
 
 const CLAUDE_SCOPE_MAP = {
@@ -209,11 +211,101 @@ function normalizeGrok(snapshot) {
   return events;
 }
 
+// 解析 aihot.news 页面内嵌的 React Router RSC 数据流（含 MiniMax / Codex 官方事件与原帖）
+function isRefDict(value) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length > 0
+    && Object.keys(value).every((k) => /^_-?\d+$/.test(k));
+}
+
+function decodeRscChunk(value) {
+  if (typeof value !== 'string' || !value.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return isRefDict(parsed) ? parsed : null;
+  } catch (_) { return null; }
+}
+
+function decodeRscStream(html) {
+  const chunks = [];
+  const pattern = /streamController\.enqueue\(("(?:[^"\\]|\\.)*")\)/g;
+  let match = pattern.exec(html);
+  while (match) {
+    try { chunks.push(JSON.parse(match[1])); } catch (_) { /* 跳过无效片段 */ }
+    match = pattern.exec(html);
+  }
+  if (!chunks.length) return null;
+  try { return JSON.parse(chunks.join('')); } catch (_) { return null; }
+}
+
+export function extractAihotResetSnapshot(html, kind) {
+  const flat = decodeRscStream(html);
+  if (!Array.isArray(flat)) return null;
+  const cache = new Map();
+  function get(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= flat.length) return null;
+    if (cache.has(index)) return cache.get(index);
+    const value = flat[index];
+    let result = value;
+    const ref = isRefDict(value) ? value : decodeRscChunk(value);
+    if (ref) {
+      result = {};
+      Object.keys(ref).forEach((k) => {
+        result[String(get(Number(k.slice(1))))] = get(ref[k]);
+      });
+    }
+    cache.set(index, result);
+    return result;
+  }
+  const root = get(0);
+  const pageKey = kind === 'minimax' ? 'minimax-reset' : 'codex-reset';
+  const data = root && root.loaderData && root.loaderData[pageKey];
+  if (!data || !Array.isArray(data.calendar)) return null;
+  const posts = new Map();
+  for (let i = 0; i < flat.length; i += 1) {
+    const item = get(i);
+    if (item && /^\d{15,25}$/.test(String(item.id || '')) && item.url) {
+      posts.set(String(item.id), item);
+    }
+  }
+  const events = [];
+  const cutoff = kind === 'codex-aihot' ? Date.now() - 40 * 24 * 3600 * 1000 : 0;
+  const calendar = Array.isArray(data.calendar) ? data.calendar.map(get) : [];
+  calendar.forEach((row) => {
+    if (!row || !row.date || !row.eventId) return;
+    const idMatch = /(\d{15,25})/.exec(String(row.eventId));
+    const tweetId = idMatch ? idMatch[1] : '';
+    const post = tweetId ? posts.get(tweetId) : null;
+    const baseDate = row.startedAt || `${row.date}T12:00:00+08:00`;
+    const t = toIsoZ(baseDate);
+    if (!t || (cutoff && new Date(t).getTime() < cutoff)) return;
+    const link = statusLink(post && post.url);
+    const u = (link && link.url) || (tweetId ? `https://x.com/i/status/${tweetId}` : '');
+    if (!u) return;
+    const event = {
+      p: kind === 'minimax' ? 'minimax' : 'codex',
+      t,
+      k: row.type === 'reset_credit' ? 'banked' : 'reset',
+      s: kind === 'minimax' ? '所有 MiniMax 订阅用户' : 'Codex 与 ChatGPT Work 付费用户',
+      h: (post && post.author) || (kind === 'minimax' ? 'ronny_minimax' : 'thsottiaux'),
+      u,
+    };
+    const text = post && (post.fullText || post.text);
+    if (text) event.x = resetCleanText(text);
+    if (row.counted === false || /待核实|预告/.test(String(row.label || ''))) event.v = 'forecast';
+    else if (row.state === 'pending') event.v = 'observed';
+    pushEvent(events, event);
+  });
+  return { events };
+}
+
 const NORMALIZERS = {
   codex: normalizeCodex,
+  'codex-aihot': (snapshot) => (snapshot && Array.isArray(snapshot.events) ? snapshot.events : []),
   claude: normalizeClaude,
   gemini: normalizeGemini,
   grok: normalizeGrok,
+  minimax: (snapshot) => (snapshot && Array.isArray(snapshot.events) ? snapshot.events : []),
 };
 
 export function normalizeSnapshot(kind, snapshot) {
@@ -221,10 +313,10 @@ export function normalizeSnapshot(kind, snapshot) {
   return fn && snapshot ? fn(snapshot) : [];
 }
 
-// 以「平台 + 推文 ID + 时间」为键：同一推文即使作者账号写法不同也视为同一事件。
+// 以「平台 + 推文 ID」为键：同一官方推文在不同追踪站的时间粒度不同也视为同一事件。
 function eventKey(event) {
   const match = /status\/(\d+)/.exec(String(event.u || ''));
-  return event.p + '|' + (match ? match[1] : event.u) + '|' + event.t;
+  return match ? event.p + '|' + match[1] : event.p + '|' + String(event.u || '') + '|' + String(event.t || '');
 }
 
 // 内置快照优先：远程记录只补充本地没有的条目，不覆盖人工核对过的内容。
@@ -254,6 +346,11 @@ export async function fetchSourceSnapshot(source, fetchImpl, timeoutMs = 12000) 
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const text = await response.text();
     if (text.length > 3 * 1024 * 1024) throw new Error('来源页面过大');
+    if (source.kind === 'minimax' || source.kind === 'codex-aihot') {
+      const snapshot = extractAihotResetSnapshot(text, source.kind);
+      if (!snapshot) throw new Error('未解析到快照数据');
+      return snapshot;
+    }
     const snapshot = pickSnapshot(extractSnapshots(text), source.kind);
     if (!snapshot) throw new Error('未解析到快照数据');
     return snapshot;
