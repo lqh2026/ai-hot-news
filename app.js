@@ -595,81 +595,105 @@ function favButtonHtml(item, index, prefix) {
   return `<button class="fav-btn${active ? ' active' : ''}" data-fav="${prefix}:${index}" type="button" aria-label="${active ? '取消收藏' : '加入收藏'}" title="${active ? '取消收藏' : '加入收藏'}">${active ? '★' : '☆'}</button>`;
 }
 
-function itemKeywords(item, limit = 3) {
-  const text = `${item.title || ''} ${item.desc || ''} ${(item.tags || []).join(' ')}`;
-  const rules = [
-    ['融资上市', /ipo|融资|收购|上市|funding|s-1/i],
-    ['大模型', /大模型|llm|large language model|模型/i],
-    ['Claude', /claude|opus|sonnet|haiku/i],
-    ['Gemini', /gemini/i],
-    ['GPT/OpenAI', /gpt|openai|chatgpt/i],
-    ['DeepSeek', /deepseek/i],
-    ['Qwen/千问', /qwen|千问|通义/i],
-    ['Agent', /agent|智能体/i],
-    ['MCP', /mcp/i],
-    ['编程', /coding|code|编程|开发者|程序员|software/i],
-    ['多模态', /multimodal|多模态|image|vision|图像|视觉/i],
-    ['研究', /research|paper|论文|研究|science|科学/i],
-    ['开源', /open source|开源|github/i],
-    ['产品更新', /launch|introducing|release|发布|上线|更新|推出|now available/i],
-    ['安全隐私', /security|safety|privacy|安全|隐私/i],
-    ['算力芯片', /算力|芯片|chip|gpu|nvidia|英伟达/i],
-    ['机器人', /robot|机器人/i],
-    ['搜索', /search|搜索/i],
-  ];
-  const hits = rules.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
-  // 去重后取前 N 个；无匹配时用标签或「AI 资讯」兜底
-  const unique = [...new Set(hits)];
-  if (unique.length) return unique.slice(0, limit).join(' · ');
-  const fallback = (item.tags || []).filter(Boolean).slice(0, limit).join(' · ');
-  return fallback || 'AI 资讯';
+const REC_LEAD_NOISE = /^(?:[^，,。；;：:]{0,20}?(?:获悉|报道|消息|讯|快讯)|据[^，,。；;]{0,24}?(?:报道|消息|获悉|发布|印发|通知)|IT之家注|上述|[，,：:；;\s]+)+/;
+const REC_PROMO = /#[^#\n]{0,60}(?:公众号|微信|关注)[^#\n]{0,40}|欢迎关注[^。！？\n]{0,60}|长按(?:识别|扫描)[^。！？\n]{0,30}|[（(][^）)]{0,20}微信号[^）)]{0,20}[）)]/g;
+const REC_CONNECT = /^(?:并|同时|此外|其中|还|也|且|而|以及|并且|另外|目前|该|其|不过|但|然而|对此|为此|提到|表示|称|指出|介绍|宣布)+/;
+const REC_EN_CONNECT = /^(?:and|but|so|with|that|which|while|as|for|to|of|in|on)\b[\s,]*/i;
+const REC_ACTION = /支持|覆盖|涵盖|包括|提供|推出|发布|开源|实现|提升|降低|禁止|要求|规定|明确|完成|进入|获批|融资|收购|攻击|防护|训练|微调|审议|印发|下达|恢复|测试|试验|更新|上线|下调|创新高|launch|release|announce|introduce|update|support|enable|allow|add|improve|ban|require/i;
+const REC_DOMAIN = /模型|算法|芯片|算力|数据|政策|法案|草案|安全|加密|智能体|机器人|API|平台|工具|基金|补贴|国债|营收|利润|光模块|电视|汽车|手机|model|agent|AI|Gemini|Claude|ChatGPT|OpenAI|API/i;
+
+function recNormalizeText(value) {
+  let text = String(value || '').replace(/\s+/g, ' ').trim();
+  text = text.replace(REC_PROMO, ' ');
+  for (let i = 0; i < 4; i += 1) text = text.replace(REC_LEAD_NOISE, '').trim();
+  text = text.replace(/[（(][^）)]{0,30}(?:新华社|财联社|中新经纬|IT之家|it之家|36氪)[^）)]{0,10}[）)]/g, ' ');
+  return text.replace(/^[，,：:；;、\s]+|[，,：:；;、\s]+$/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
-const RECOMMEND_TOPICS = [
-  ['文档 OCR', /文档\s*ocr|ocr/i],
-  ['公式与表格识别', /latex|公式|表格/i],
-  ['多模态能力', /多模态|图像|视觉|image|vision/i],
-  ['代码与开发', /coding|代码|编程|开发者|程序员/i],
-  ['智能体', /agent|智能体/i],
-  ['开源生态', /开源|open source|github/i],
-  ['模型训练', /训练|微调|fine-?tun/i],
-  ['算力与芯片', /算力|芯片|gpu|hbm|nvidia|英伟达/i],
-  ['安全与加密', /安全|漏洞|攻击|加密|密码|防护|safety|security/i],
-  ['政策与法规', /法案|草案|政策|监管|立法|规定|合规/i],
-  ['融资与并购', /融资|上市|ipo|收购|funding/i],
-  ['搜索与检索', /搜索|search|检索/i],
-  ['机器人', /机器人|robot|具身/i],
-  ['API 与平台', /api|平台|sdk|云服务/i],
-  ['研究基准', /论文|研究|paper|research|benchmark|基准/i],
-];
-const RECOMMEND_CATEGORIES = [
-  ['policy', /法案|草案|政策|监管|立法|规定|合规|policy|regulation/i, '梳理核心条款与监管口径', '帮助把握合规边界与行业影响'],
-  ['security', /漏洞|攻击|黑客|安全|加密|密码|防护|security|breach/i, '提炼风险点与防护要点', '提示安全防护与应急处置方向'],
-  ['funding', /融资|上市|ipo|收购|funding|估值/i, '聚焦资本与市场信号', '反映赛道竞争格局变化'],
-  ['opensource', /开源|open source|github/i, '提炼开源内容与实现方式', '便于开发者复用与二次开发'],
-  ['research', /论文|研究|research|paper|benchmark|基准/i, '归纳研究方法与基准表现', '为技术选型与后续研究提供参考'],
-  ['model', /模型|llm|ocr|发布|推出|微调|gemini|claude|gpt|deepseek|qwen/i, '概括产品定位与能力升级', '便于评估性能表现与落地场景'],
-  ['product', /更新|上线|推出|功能|工具|api|平台/i, '总结功能更新与应用场景', '便于判断对现有工作流的影响'],
-];
+function recIsEnglish(text) {
+  const sample = String(text || '').slice(0, 80);
+  const letters = sample.replace(/[^A-Za-z]/g, '').length;
+  return letters > sample.length * 0.5;
+}
+
+function recClauseOk(clause) {
+  if (/[（(](?![^）)]*[）)])/.test(clause) || /[）)](?![（(]*[（(])/.test(clause)) return false;
+  if (/…|\.{3}/.test(clause)) return false;
+  if (/[和与及或的等类在对待把被以并]$/.test(clause)) return false;
+  if (/^[A-Za-z]$/.test(clause.slice(-2).trim())) return false;
+  return true;
+}
+
+function recSplitClauses(text) {
+  const isEn = recIsEnglish(text);
+  const sentences = String(text || '').split(isEn ? /[!?；;\n]|\.(?=\s+[A-Z0-9"“(]|$)/ : /[。！？!?；;\n]/);
+  const out = [];
+  for (const sentence of sentences) {
+    const parts = (!isEn && sentence.length > 58) ? sentence.split(/[，,]/) : [sentence];
+    for (const part of parts) {
+      let c = part.replace(REC_CONNECT, '').trim();
+      if (isEn && parts.length > 1) c = c.replace(REC_EN_CONNECT, '').trim();
+      c = c.replace(/^[，,：:；;、\s]+|[，,：:；;、\s.]+$/g, '');
+      if (c.length >= (isEn ? 12 : 5) && c.length <= 110 && recClauseOk(c)) out.push(c);
+    }
+  }
+  return out;
+}
+
+function recClauseScore(clause, title) {
+  let score = 0;
+  if (/\d+(?:\.\d+)?\s*(?:[BMK]|亿|万|%|％|倍|章|条|家|轮|小时|分钟|天|元|美元|韩元|ms|Gb\/s|吋|GB|TB)/i.test(clause)) score += 5;
+  if (/[A-Za-z]{2,}/.test(clause)) score += 2;
+  if (REC_ACTION.test(clause)) score += 3;
+  if (REC_DOMAIN.test(clause)) score += 2;
+  if (clause.length >= 10 && clause.length <= 48) score += 2;
+  if (clause.length > 68) score -= 2;
+  if (title && (title.includes(clause.slice(0, 8)) || clause.includes(title.slice(0, 8)))) score -= 6;
+  return score;
+}
+
+function recKeyChars(text) {
+  const cleaned = String(text || '').replace(/[，,。；;：:、\s“”"（）()]/g, '');
+  const grams = new Set();
+  for (let i = 0; i + 2 <= cleaned.length; i += 1) grams.add(cleaned.slice(i, i + 2));
+  return grams;
+}
 
 function itemRecommendation(item) {
-  const title = String(item.title || '').trim();
-  const body = String(item.desc || '').trim();
-  const combined = `${title} ${body}`;
-  const cat = RECOMMEND_CATEGORIES.find(([, pattern]) => pattern.test(combined))
-    || ['general', null, '提炼事件核心进展', '帮助快速判断其实际影响'];
-  const topics = RECOMMEND_TOPICS.filter(([, pattern]) => pattern.test(combined))
-    .map(([label]) => label).slice(0, 3);
-  if (!topics.length) {
-    const shortTitle = title.replace(/^[^：:]{0,14}[：:]\s*/, '').slice(0, 18);
-    topics.push(shortTitle || 'AI 行业动态');
+  const title = recNormalizeText(item.title);
+  const desc = recNormalizeText(item.desc);
+  if (!title && !desc) return '值得关注的 AI 最新动态';
+
+  const titleGrams = recKeyChars(title);
+  const clauses = recSplitClauses(desc)
+    .map((text, i) => ({ text, i, score: recClauseScore(text, title) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i);
+
+  const chosen = [];
+  for (const entry of clauses) {
+    const grams = recKeyChars(entry.text);
+    let overlap = 0;
+    for (const g of grams) if (titleGrams.has(g)) overlap += 1;
+    if (grams.size && overlap / grams.size > 0.45) continue;
+    if (chosen.some((c) => c.slice(0, 8) === entry.text.slice(0, 8))) continue;
+    chosen.push(entry.text.replace(/[，,、；;.\s]+$/, ''));
+    if (chosen.length === 2) break;
   }
-  const metrics = [...new Set(combined.match(/\d+(?:\.\d+)?\s*(?:[BMK]|亿|万|%|％|倍|条|章|家|轮|小时|天|美元|元)/g) || [])]
-    .slice(0, 2).map((m) => m.trim());
-  const parts = [cat[2], `聚焦${topics.join('、')}`];
-  if (metrics.length) parts.push(`关键数据包括 ${metrics.join('、')}`);
-  parts.push(cat[3]);
-  return `${parts.join('，')}。`;
+
+  const backbone = (title.length > 54 ? title.split(/[，,]/)[0].trim() : title)
+    .replace(/[！!]+/g, '，')
+    .replace(/[，,、；;。.\s]+$/, '');
+  if (!chosen.length || /[？?]$/.test(backbone)) {
+    return backbone || desc.replace(/[。.！？!?；;]+$/, '');
+  }
+
+  let result = backbone;
+  for (const fact of chosen) {
+    const candidate = `${result}，${fact}`;
+    if (candidate.length > 105 && result !== backbone) break;
+    result = candidate;
+  }
+  return `${result.replace(/[，,、；;。.！？!?\s]+$/, '')}。`;
 }
 
 function hotspotReason(item) {
