@@ -1420,12 +1420,19 @@ function renderFavorites() {
 }
 
 // ---------- 重置监控（完整保留） ----------
-const RESET_PLATFORM_ORDER = ['codex', 'antigravity', 'claude', 'grok'];
+const RESET_PLATFORM_ORDER = ['codex', 'antigravity', 'claude', 'grok', 'minimax'];
 const RESET_PLATFORM_META = {
-  codex: { name: 'Codex', owner: 'OpenAI 的 Tibo', handle: 'thsottiaux', display: 'Tibo' },
+  codex: {
+    name: 'Codex', owner: 'Tibo 和 Andrew', handle: 'thsottiaux', display: 'Tibo',
+    desc: '跟踪 Tibo 和 Andrew 发布的 Codex 额度重置和重置卡发放消息',
+  },
   antigravity: { name: 'Antigravity', owner: 'Google 的 Varun', handle: '_mohansolo', display: 'Varun' },
   claude: { name: 'Claude', owner: 'Anthropic 的 ClaudeDevs 和 Lydia', handle: 'ClaudeDevs', display: 'ClaudeDevs' },
   grok: { name: 'Grok Bot', owner: 'xAI 的 @bot', handle: 'bot', display: 'Grok Bot' },
+  minimax: {
+    name: 'MiniMax', owner: 'Ronny 和 AI 博主葬AI', handle: 'ronny_minimax', display: 'Ronny',
+    desc: '跟踪 Ronny 和 AI 博主葬AI 发布的 MiniMax 额度重置和重置卡发放消息',
+  },
 };
 let resetEvents = [];
 let resetPlatforms = {};
@@ -1466,10 +1473,10 @@ function resetStats(platform) {
   const rows = resetEventsFor(platform);
   const now = Date.now();
   const windowMs = 90 * 24 * 3600 * 1000;
-  const recent = rows.filter((e) => now - new Date(e.t).getTime() <= windowMs && new Date(e.t).getTime() <= now);
+  const recent = rows.filter((e) => e.v !== 'forecast' && now - new Date(e.t).getTime() <= windowMs && new Date(e.t).getTime() <= now);
   const resets = recent.filter((e) => e.k === 'reset');
   const banked = recent.filter((e) => e.k === 'banked');
-  const lastReset = rows.find((e) => e.k === 'reset');
+  const lastReset = recent.find((e) => e.k === 'reset');
   let gap = null;
   const sorted = resets.map((e) => new Date(e.t).getTime()).sort((a, b) => b - a);
   if (sorted.length >= 2) {
@@ -1504,7 +1511,7 @@ function resetTweetCardHtml(event, key) {
           <div class="reset-tweet-name">${escHtml((cached && cached.name) || meta.display || '')}</div>
           <div class="reset-tweet-handle">@${escHtml((cached && cached.handle) || meta.handle || '')}</div>
         </div>
-        <span class="reset-tag">${event.k === 'banked' ? '重置卡' : '额度重置'}</span>
+        <span class="reset-tag">${event.v === 'forecast' ? '重置预告' : (event.k === 'banked' ? '重置卡' : '额度重置')}</span>
       </div>
       <div class="reset-tweet-body">${body}</div>
       <div class="reset-tweet-foot">
@@ -1519,8 +1526,9 @@ function resetTweetCardHtml(event, key) {
 function resetLatestHtml(platform) {
   const rows = resetEventsFor(platform);
   if (!rows.length) return '<div class="reset-card"><div class="reset-empty">暂无该平台的官方重置记录。</div></div>';
-  const latest = rows[0];
-  const upcoming = rows.find((e) => new Date(e.t).getTime() > Date.now());
+  const confirmed = rows.filter((e) => e.v !== 'forecast');
+  const latest = confirmed[0] || rows[0];
+  const upcoming = rows.find((e) => e.v === 'forecast' || new Date(e.t).getTime() > Date.now());
   const meta = RESET_PLATFORM_META[platform];
   const isBanked = latest.k === 'banked';
   const headline = isBanked
@@ -1578,7 +1586,7 @@ function resetCalendarHtml(platform) {
     if (!byDay.has(key)) byDay.set(key, []);
     byDay.get(key).push(e);
   });
-  const monthCount = resetEventsFor(platform).filter((e) => (resetLocalDate(e.t) || '').startsWith(resetMonth)).length;
+  const monthCount = resetEventsFor(platform).filter((e) => e.v !== 'forecast' && (resetLocalDate(e.t) || '').startsWith(resetMonth)).length;
   const cells = [];
   for (let i = 0; i < lead; i += 1) cells.push('<div class="reset-day is-blank"></div>');
   for (let d = 1; d <= daysInMonth; d += 1) {
@@ -1590,9 +1598,10 @@ function resetCalendarHtml(platform) {
     const classes = ['reset-day'];
     if (rows.length) classes.push('has-event');
     if (rows.some((e) => e.k === 'banked')) classes.push('is-banked');
+    if (rows.some((e) => e.v === 'forecast')) classes.push('is-forecast');
     if (isToday) classes.push('is-today');
     if (isSelected) classes.push('is-selected');
-    const marks = rows.length ? `<span class="reset-day-mark">${rows[0].k === 'banked' ? '重置卡' : '额度重置'}</span>` : '';
+    const marks = rows.length ? `<span class="reset-day-mark">${rows[0].v === 'forecast' ? '预告' : (rows[0].k === 'banked' ? '重置卡' : '额度重置')}</span>` : '';
     cells.push(`<button class="${classes.join(' ')}" type="button" data-action="select-reset-day" data-day="${key}" aria-label="${key}${rows.length ? ' 有重置记录' : ' 无记录'}"><span class="reset-day-num">${d}${isToday ? '<i class="reset-today-dot"></i>' : ''}</span>${marks}</button>`);
   }
   const trailing = (7 - (cells.length % 7)) % 7;
@@ -1644,8 +1653,8 @@ function resetDayPanelHtml(platform) {
       <div class="reset-daypanel-body">
         ${rows.map((e) => `
           <div class="reset-dayitem">
-            <div class="reset-dayitem-status"><span class="reset-dot"></span>${escHtml(RESET_PLATFORM_META[platform].display)} 已确认</div>
-            <div class="reset-dayitem-title">${escHtml(RESET_PLATFORM_META[platform].name)} ${e.k === 'banked' ? '重置卡发放' : '额度重置'}</div>
+            <div class="reset-dayitem-status"><span class="reset-dot"></span>${e.v === 'forecast' ? '官方预告，待核实' : escHtml(RESET_PLATFORM_META[platform].display) + ' 已确认'}</div>
+            <div class="reset-dayitem-title">${escHtml(RESET_PLATFORM_META[platform].name)} ${e.v === 'forecast' ? '重置预告' : (e.k === 'banked' ? '重置卡发放' : '额度重置')}</div>
             <div class="reset-dayitem-meta">确认帖 ${escHtml(resetShortDate(e.t))} ${escHtml(resetLocalTime(e.t))}（发帖时间，非精确到账时间）</div>
             <div class="reset-dayitem-scope">适用范围：${escHtml(e.s || '未说明适用范围')}</div>
             ${e.e ? `<div class="reset-dayitem-meta">有效期至 ${escHtml(resetShortDate(e.e))} ${escHtml(resetLocalTime(e.e))}</div>` : ''}
@@ -1688,7 +1697,7 @@ function renderResets() {
     <div class="reset-wrap">
       <div class="reset-head">
         <div class="reset-title">重置监控</div>
-        <div class="reset-sub">盯着 ${escHtml(meta.owner)} 公布的 ${escHtml(meta.name)} 额度重置和重置卡发放：什么时候生效、谁能用上、原话怎么说</div>
+        <div class="reset-sub">${escHtml(meta.desc || `盯着 ${meta.owner} 公布的 ${meta.name} 额度重置和重置卡发放：什么时候生效、谁能用上、原话怎么说`)}</div>
         <div class="reset-tz">全部为北京时间 · GMT+8</div>
       </div>
       <div class="reset-tabs" role="tablist">
