@@ -2,7 +2,7 @@
 // 该文件为源文件，由构建脚本内联进 worker.js；也可在 Node 中直接 import 做回归测试。
 
 export const RESET_SYNC_TTL_MS = 15 * 60 * 1000;
-export const RESET_SYNC_CACHE_KEY = 'https://ai-hot-news.internal/api/resets-sync-v1';
+export const RESET_SYNC_CACHE_KEY = 'https://ai-hot-news.internal/api/resets-sync-v2';
 export const RESET_SOURCES = [
   { id: 'codex', kind: 'codex', url: 'https://bytefwd.com/codex-reset-tracker/' },
   { id: 'codex-aihot', kind: 'codex-aihot', url: 'https://aihot.news/codex-reset' },
