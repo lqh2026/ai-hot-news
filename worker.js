@@ -5,7 +5,7 @@ const README_MD = "# AI Hot News\n\n> \ud83c\uddec\ud83c\udde7 **English** (show
 const RSS_FEEDS = {
   anthropic: { name: 'Claude 官方', url: 'https://claude.com/changelog', weight: 96, filter: false, type: 'changelog' },
   gemini: { name: 'Google Gemini 官方', url: 'https://blog.google/products/gemini/rss/', weight: 94, filter: false },
-  qwenblog: { name: 'Qwen 官方博客', url: 'https://rsshub.rssforever.com/qwen/blog', weight: 94, filter: false, maxBytes: 6291456, reason: 'Qwen 官方博客实时抓取' },
+  qwenblog: { name: 'Qwen 官方博客', url: 'https://rsshub.rssforever.com/qwen/blog', weight: 94, filter: false, maxBytes: 1572864, truncate: true, reason: 'Qwen 官方博客实时抓取' },
   qwenx: { name: 'Qwen · @Alibaba_Qwen · X', url: 'https://rsshub.rssforever.com/twitter/user/Alibaba_Qwen', weight: 90, filter: false, reason: 'X（推特）@Alibaba_Qwen 实时抓取' },
   xinzhiyuan: { name: '新智元公众号', sourceName: '公众号：新智元', url: 'https://wechat2rss.bestblogs.dev/feed/e531a18b21c34cf787b83ab444eef659d7a980de.xml', weight: 86, filter: false, reason: '新智元官方公众号实时资讯' },
   qbitai: { name: '量子位', url: 'https://www.qbitai.com/feed', weight: 86 },
@@ -105,7 +105,7 @@ function isAllowedFeedUrl(target) {
   return true;
 }
 
-async function readResponseText(response, maxBytes = 1024 * 1024) {
+async function readResponseText(response, maxBytes = 1024 * 1024, truncate = false) {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks = [];
@@ -116,6 +116,10 @@ async function readResponseText(response, maxBytes = 1024 * 1024) {
     total += value.length;
     if (total > maxBytes) {
       await reader.cancel();
+      if (truncate) {
+        total -= value.length;
+        break;
+      }
       throw new Error('feed exceeds ' + Math.round(maxBytes / 1048576) + ' MB');
     }
     chunks.push(value);
@@ -126,10 +130,13 @@ async function readResponseText(response, maxBytes = 1024 * 1024) {
     merged.set(chunk, offset);
     offset += chunk.length;
   });
-  return new TextDecoder().decode(merged);
+  const decoded = new TextDecoder().decode(merged);
+  if (!truncate) return decoded;
+  const end = decoded.lastIndexOf('</item>');
+  return end > 0 ? decoded.slice(0, end + 7) : decoded;
 }
 
-async function fetchFeedText(targetUrl, signal, validateRedirects, maxBytes = 1024 * 1024) {
+async function fetchFeedText(targetUrl, signal, validateRedirects, maxBytes = 1024 * 1024, truncate = false) {
   let current = targetUrl;
   for (let hop = 0; hop < 4; hop += 1) {
     const response = await fetch(current, {
@@ -147,7 +154,7 @@ async function fetchFeedText(targetUrl, signal, validateRedirects, maxBytes = 10
       continue;
     }
     if (!response.ok) throw new Error('HTTP ' + response.status);
-    return readResponseText(response, maxBytes);
+    return readResponseText(response, maxBytes, truncate);
   }
   throw new Error('too many redirects');
 }
@@ -276,7 +283,7 @@ async function handleRss(requestUrl) {
     const timer = setTimeout(() => controller.abort(), 20000);
     let text = '';
     try {
-      text = await fetchFeedText(feed.url, controller.signal, custom, feed.maxBytes || 1024 * 1024);
+      text = await fetchFeedText(feed.url, controller.signal, custom, feed.maxBytes || 1024 * 1024, Boolean(feed.truncate));
     } finally {
       clearTimeout(timer);
     }
