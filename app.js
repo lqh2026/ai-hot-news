@@ -2140,7 +2140,7 @@ async function loadPublicNews(options) {
     })));
     const results = await Promise.allSettled(requests.map(async (feed) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 20000);
+      const timer = setTimeout(() => controller.abort(), 32000);
       try {
         const response = await fetch(feed.url, { cache: 'no-store', signal: controller.signal });
         let data = null;
