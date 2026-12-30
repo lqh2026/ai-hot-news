@@ -659,6 +659,24 @@ function recKeyChars(text) {
   return grams;
 }
 
+const RECOMMEND_TOPICS = [
+  ['文档 OCR', /文档\s*ocr|ocr/i],
+  ['公式与表格识别', /latex|公式|表格/i],
+  ['多模态能力', /多模态|图像|视觉|image|vision/i],
+  ['代码与开发', /coding|代码|编程|开发者|程序员/i],
+  ['智能体', /agent|智能体/i],
+  ['开源生态', /开源|open source|github/i],
+  ['模型训练', /训练|微调|fine-?tun/i],
+  ['算力与芯片', /算力|芯片|gpu|hbm|nvidia|英伟达/i],
+  ['安全与加密', /安全|漏洞|攻击|加密|密码|防护|safety|security/i],
+  ['政策与法规', /法案|草案|政策|监管|立法|规定|合规/i],
+  ['融资与并购', /融资|上市|ipo|收购|funding/i],
+  ['搜索与检索', /搜索|search|检索/i],
+  ['机器人', /机器人|robot|具身/i],
+  ['API 与平台', /api|平台|sdk|云服务/i],
+  ['研究基准', /论文|研究|paper|research|benchmark|基准/i],
+];
+
 function itemRecommendation(item) {
   const title = recNormalizeText(item.title);
   const desc = recNormalizeText(item.desc);
