@@ -20,6 +20,8 @@ const MODEL_PROVIDERS = [
 const PUBLIC_FEEDS = [
   { id: 'anthropic', name: 'Claude 官方', official: true, note: 'https://claude.com/changelog · 每次刷新实时解析官方更新日志，仅显示综合评分 ≥85 的条目' },
   { id: 'gemini', name: 'Google Gemini 官方', official: true, note: 'https://blog.google/products/gemini/rss/ · 每次刷新实时解析官方 Gemini 产品与模型资讯' },
+  { id: 'qwenblog', name: 'Qwen 官方博客', official: true, note: 'https://qwen.ai/blog · 每次刷新实时解析 Qwen 官方博客最新文章' },
+  { id: 'qwenx', name: 'Qwen · @Alibaba_Qwen · X', official: true, note: 'X（推特）@Alibaba_Qwen · 经公开 RSSHub 源实时抓取' },
   { id: 'xinzhiyuan', name: '新智元公众号', official: true, note: '微信公众号 · 经公开 wechat2rss 源实时抓取' },
   { id: 'qbitai', name: '量子位' },
   { id: '36kr', name: '36氪快讯' },
@@ -2138,7 +2140,7 @@ async function loadPublicNews(options) {
     })));
     const results = await Promise.allSettled(requests.map(async (feed) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
+      const timer = setTimeout(() => controller.abort(), 20000);
       try {
         const response = await fetch(feed.url, { cache: 'no-store', signal: controller.signal });
         let data = null;
